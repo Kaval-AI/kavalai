@@ -36,6 +36,64 @@ def test_a_missing_required_setting_stops_the_backoffice(monkeypatch):
     assert required_setting("KAVALAI_BO_SESSION_SECRET_KEY") == "s3cret"
 
 
+def test_the_session_cookie_is_secure_unless_switched_off(monkeypatch):
+    from kavalai.backoffice.server import session_cookie_secure
+
+    name = "KAVALAI_BO_SESSION_COOKIE_SECURE"
+    monkeypatch.delenv(name, raising=False)
+    assert session_cookie_secure() is True
+
+    for value, expected in {
+        "": True,
+        "true": True,
+        "True": True,
+        "1": True,
+        "false": False,
+        " FALSE ": False,
+        "0": False,
+    }.items():
+        monkeypatch.setenv(name, value)
+        assert session_cookie_secure() is expected
+
+    monkeypatch.setenv(name, "flase")
+    with pytest.raises(RuntimeError, match=f"{name} must be 'true' or 'false'"):
+        session_cookie_secure()
+
+
+@pytest.mark.parametrize("secure", [True, False])
+async def test_the_secure_setting_reaches_the_session_cookie(secure):
+    """The attribute is what the browser acts on, so it is read off the
+    ``Set-Cookie`` header of an application built with each setting."""
+    from fastapi import FastAPI, Request
+    from starlette.middleware.sessions import SessionMiddleware
+
+    from kavalai.backoffice import server
+
+    # The application's own middleware is built from the module constant.
+    session_middleware = next(
+        m for m in server.app.user_middleware if m.cls is SessionMiddleware
+    )
+    assert session_middleware.kwargs["https_only"] is server.SESSION_COOKIE_SECURE
+
+    probe = FastAPI()
+    probe.add_middleware(
+        SessionMiddleware, **{**session_middleware.kwargs, "https_only": secure}
+    )
+
+    @probe.get("/sign-in")
+    async def sign_in(request: Request):
+        request.session["user_info"] = {"id": "1"}
+        return {}
+
+    async with AsyncClient(
+        transport=ASGITransport(app=probe), base_url="http://test"
+    ) as ac:
+        cookie = (await ac.get("/sign-in")).headers["set-cookie"].lower()
+    assert ("secure" in cookie.split("; ")) is secure
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+
+
 def test_google_sign_in_is_optional_but_never_half_configured(monkeypatch):
     from kavalai.backoffice.server import google_oauth_settings
 

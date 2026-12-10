@@ -11,11 +11,13 @@ from kavalai.db import build_db_uri
 os.environ["KAVALAI_BO_DB_SCHEMA"] = "test_backoffice"
 # The session key is required; the Google client is optional and set here so
 # that the Google routes exist. The values never reach Google because no
-# test completes a Google sign-in.
+# test completes a Google sign-in. The session cookie is not Secure because
+# the test clients speak plain HTTP and would not send one that is.
 for _name, _value in {
     "KAVALAI_BO_GOOGLE_CLIENT_ID": "test-client-id",
     "KAVALAI_BO_GOOGLE_CLIENT_SECRET": "test-client-secret",
     "KAVALAI_BO_SESSION_SECRET_KEY": "test-session-secret",
+    "KAVALAI_BO_SESSION_COOKIE_SECURE": "false",
     "KAVALAI_BO_FRONTEND_URL": "http://localhost:4200",
 }.items():
     if not os.environ.get(_name):

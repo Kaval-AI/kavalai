@@ -150,6 +150,12 @@ Fixed
   encoded host). ``/logout`` and ``train-pca`` are POSTs, so no image can
   trigger them; ``train-pca`` takes ``{"collection_name": …}`` as its body,
   and the RAG explorer reads its progress stream over the POST.
+* **The backoffice's session cookie was not marked ``Secure``.** The
+  attribute was switched off in the source, so a browser also sent the cookie
+  over plain HTTP, where anyone on the network path could read it and act as
+  the signed-in user. It is now set by default;
+  ``KAVALAI_BO_SESSION_COOKIE_SECURE=false`` removes it for a backoffice
+  served over plain HTTP.
 
 Upgrading
 ^^^^^^^^^
@@ -166,6 +172,12 @@ Upgrading
   A reply in the earlier form is still read, so scripted test replies that
   use ``literal_args`` keep passing; ``ToolCall``'s three string fields are
   now optional and default to ``None``, not ``"{}"``.
+* A backoffice served over plain HTTP sets
+  ``KAVALAI_BO_SESSION_COOKIE_SECURE=false``, or its users can no longer sign
+  in: a browser does not keep a ``Secure`` cookie it received over HTTP
+  (some make an exception for ``localhost``). One served over HTTPS needs no
+  change; a ``.env`` copied from ``.env.example`` gains the line when it is
+  used for local development.
 * A script that read ``db_password`` from ``GET /projects/all`` or ``GET
   /projects/get/{id}`` asks ``POST /projects/{id}/reveal-password`` as an
   administrator instead.

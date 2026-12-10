@@ -160,6 +160,27 @@ def google_oauth_settings() -> dict[str, str] | None:
     }
 
 
+def session_cookie_secure() -> bool:
+    """Whether the session cookie carries the ``Secure`` attribute.
+
+    On unless ``KAVALAI_BO_SESSION_COOKIE_SECURE`` says ``false``: a browser
+    then sends the cookie over HTTPS only, so a plain-HTTP request to the
+    same host cannot leak it to the network. Off is for a backoffice served
+    over plain HTTP, where a browser would otherwise refuse the cookie and
+    nobody could sign in. A value that is neither true nor false stops the
+    start-up, since a mistyped ``false`` must not be read as either.
+    """
+    setting = os.environ.get("KAVALAI_BO_SESSION_COOKIE_SECURE", "")
+    value = setting.strip().lower()
+    if value in ("", "true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    raise RuntimeError(
+        f"KAVALAI_BO_SESSION_COOKIE_SECURE must be 'true' or 'false', not {setting!r}."
+    )
+
+
 # Trust X-Forwarded-* headers from the reverse proxy / Docker network.
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
@@ -174,11 +195,18 @@ if GOOGLE_OAUTH is not None:
         client_kwargs={"scope": "openid email profile"},
     )
 
+SESSION_COOKIE_SECURE = session_cookie_secure()
+if not SESSION_COOKIE_SECURE:
+    logger.warning(
+        "KAVALAI_BO_SESSION_COOKIE_SECURE is false: the session cookie is "
+        "also sent over plain HTTP. Use this for local development only."
+    )
+
 app.add_middleware(
     SessionMiddleware,
     secret_key=required_setting("KAVALAI_BO_SESSION_SECRET_KEY"),
     same_site="lax",
-    https_only=False,  # Set to True if you are using HTTPS
+    https_only=SESSION_COOKIE_SECURE,
     domain=None,  # Should be None for localhost/development
     path="/",
 )

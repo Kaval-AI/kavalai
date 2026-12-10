@@ -228,6 +228,12 @@ Backoffice
      - Signing key for session cookies. Required, with no development
        fallback: a cookie signed with a well-known key is a backoffice that
        looks as if it works until it is exposed.
+   * - ``KAVALAI_BO_SESSION_COOKIE_SECURE``
+     - Whether the session cookie carries the ``Secure`` attribute, so that a
+       browser sends it over HTTPS only. Default ``true``. Set it to
+       ``false`` only for a backoffice served over plain HTTP, such as a
+       local one; any other value than ``true`` or ``false`` stops the
+       start-up.
    * - ``KAVALAI_BO_FRONTEND_URL``
      - Where a completed Google sign-in is redirected to. Required when the
        Google client is set, unused otherwise.
@@ -274,6 +280,8 @@ A ``.env`` for local development against Docker Compose:
    KAVALAI_BO_DB_URI=postgresql://kavalai:kavalai@localhost:5432/kavalai
    KAVALAI_BO_DB_SCHEMA=backoffice
    KAVALAI_BO_SESSION_SECRET_KEY=change-me
+   # Plain HTTP on localhost; leave unset behind HTTPS.
+   KAVALAI_BO_SESSION_COOKIE_SECURE=false
    # Optional: Google sign-in beside passwords.
    KAVALAI_BO_GOOGLE_CLIENT_ID=...
    KAVALAI_BO_GOOGLE_CLIENT_SECRET=...

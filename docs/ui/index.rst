@@ -125,6 +125,11 @@ signs the session cookie:
    # Signs the session cookie. Required: there is no development fallback.
    KAVALAI_BO_SESSION_SECRET_KEY=...
 
+The session cookie is marked ``Secure``, so a browser sends it over HTTPS
+only. A backoffice served over plain HTTP — the local one of this page — sets
+``KAVALAI_BO_SESSION_COOKIE_SECURE=false``, as ``.env.example`` does;
+otherwise the browser may refuse the cookie and the sign-in does not hold.
+
 Google sign-in is optional. To offer it, create an OAuth client in the Google
 Cloud console, register ``{backoffice}/auth/google/callback`` as its authorised
 redirect URI, and set:

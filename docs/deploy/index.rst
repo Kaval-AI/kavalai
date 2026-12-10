@@ -383,6 +383,13 @@ Production checklist
 without it; there is no development fallback, so a cookie is never signed with
 a key that is also in the documentation.
 
+**Serve the backoffice over HTTPS.** The session cookie is marked ``Secure``
+by default, so a browser sends it over HTTPS only and a plain-HTTP request to
+the same host cannot leak it. Over plain HTTP a browser refuses the cookie and
+sign-in does not hold; ``KAVALAI_BO_SESSION_COOKIE_SECURE=false`` removes the
+attribute for local development and belongs in no deployment that other
+people reach.
+
 **Keep credentials out of the workflow YAML.** Use the ``url_env``,
 ``command_env``, ``username_env`` and ``password_env`` fields so the file can be
 committed safely — see :doc:`../reference/yaml`.
