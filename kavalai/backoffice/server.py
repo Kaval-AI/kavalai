@@ -26,6 +26,7 @@ from uuid import UUID
 
 import numpy as np
 from loguru import logger
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -382,6 +383,33 @@ async def get_project_and_assert_access(
 def assert_google_sign_in() -> None:
     if GOOGLE_OAUTH is None:
         raise HTTPException(status_code=404, detail="Google sign-in is not configured.")
+
+
+@app.get("/liveness")
+async def liveness():
+    """Liveness probe: the process answers. Touches neither the session nor
+    the database, so a database outage does not restart the container."""
+    return {"status": "ok"}
+
+
+@app.get("/health")
+async def health():
+    """Readiness probe: the process answers and the backoffice database does.
+
+    Unauthenticated, as a load balancer carries no session, and it says
+    nothing beyond reachable or not. The project databases are not checked:
+    one project's unreachable database is not an outage of the backoffice.
+    """
+    try:
+        async with db.AsyncBackofficeSession() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connection failed",
+        )
+    return {"status": "ok", "database": "connected"}
 
 
 @app.get("/auth/methods")

@@ -119,6 +119,46 @@ def test_google_sign_in_is_optional_but_never_half_configured(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_liveness_needs_neither_a_session_nor_a_database(client, monkeypatch):
+    monkeypatch.delenv("KAVALAI_BO_DB_URI", raising=False)
+    response = await client.get("/liveness")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_health_reports_a_reachable_database(client, backoffice_db):
+    """No session cookie: a load balancer has none."""
+    response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "database": "connected"}
+
+
+@pytest.mark.asyncio
+async def test_health_is_503_when_the_database_is_unreachable(client):
+    """A refused connection is an ``OSError``, not a ``SQLAlchemyError``, so
+    the probe catches everything; the reason goes to the log, not the body."""
+    with patch(
+        "kavalai.backoffice.server.db.AsyncBackofficeSession",
+        side_effect=OSError("connection refused to db.internal"),
+    ):
+        response = await client.get("/health")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database connection failed"}
+
+
+def test_the_image_proxies_the_probes_to_the_api():
+    """nginx serves ``index.html`` for any path it does not proxy, which would
+    answer a probe 200 with the API down."""
+    from pathlib import Path
+
+    conf = Path(__file__).parents[2].joinpath("dockerfiles/nginx.conf").read_text()
+    for path in ("/liveness", "/health"):
+        assert f"location = {path} {{" in conf
+        assert f"proxy_pass http://127.0.0.1:12800{path};" in conf
+
+
+@pytest.mark.asyncio
 async def test_auth_methods_follow_the_configuration(client):
     response = await client.get("/auth/methods")
     assert response.json() == {"password": True, "google": True}

@@ -63,6 +63,11 @@ Added
   who signs in through Google only. The **Profile** page uses them, and the
   **Users** page's form now sets a password.
 
+* **Health probes for the backoffice.** ``GET /liveness`` answers while the
+  process runs, and ``GET /health`` also runs a query on the backoffice
+  database and answers 503 when it fails. Neither needs a session. The
+  backoffice image's nginx forwards both paths to the server.
+
 * **``py.typed`` (PEP 561).** mypy no longer reports ``kavalai`` as missing
   library stubs, and calls into the package are checked against its real
   signatures. The public functions that had no annotations have them;

@@ -373,6 +373,15 @@ Accounts are created with ``python -m kavalai.backoffice.users add`` — see
 an installation reachable from the internet limits ``POST /auth/login`` at
 its reverse proxy.
 
+Point a load balancer's health check at ``GET /health``, not at ``/``. It
+needs no session, runs a query on the backoffice database and answers 503
+when that fails, so a target is healthy only while it can serve a sign-in.
+``GET /liveness`` answers without the database and is the probe for an
+orchestrator that restarts a container on failure. In the backoffice image
+nginx forwards both paths to the server; every other path it does not
+forward returns the front end's ``index.html`` with a 200, whether or not the
+server is running. The project databases are not part of the check.
+
 Access is per project, with ``owner`` and ``viewer`` roles checked server-side
 on every request. The last owner of a project cannot be removed or demoted.
 
