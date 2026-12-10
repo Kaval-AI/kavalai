@@ -1064,10 +1064,14 @@ async def test_a_metadata_match_on_distant_rows_still_returns_top_k(
 async def test_without_an_iterative_scan_the_filter_comes_back_short(
     filtered_collection, collection, monkeypatch, filter_
 ):
-    """The control for the tests above: the planner does use the HNSW index."""
+    """The control for the tests above: the planner does use the HNSW index.
+
+    The scan is switched off rather than left unset, because pgvector 1.0
+    scans iteratively by default (``strict_order``) where 0.8 did not.
+    """
 
     async def no_iterative_scan(session):
-        return None
+        await session.execute(text("SET LOCAL hnsw.iterative_scan = off"))
 
     monkeypatch.setattr(filtered_collection, "_enable_filtered_scan", no_iterative_scan)
 
