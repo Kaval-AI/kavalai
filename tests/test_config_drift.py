@@ -52,6 +52,7 @@ ENVIRONMENT_READERS = {
     "settings.py",
     "backoffice/server.py",
     "backoffice/db.py",
+    "backoffice/secrets.py",
     # (``eval/eval_runner.py`` reads through ``settings.py``.)
     # Provider clients falling back to their SDK's own key variable.
     "llm_clients/openai_client.py",

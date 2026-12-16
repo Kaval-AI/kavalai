@@ -21,8 +21,8 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 from sqlalchemy import Enum, MetaData
-from sqlalchemy import TEXT, Boolean, ForeignKey, DateTime, Integer
-from sqlalchemy import select, Index, true
+from sqlalchemy import TEXT, Boolean, ForeignKey, DateTime, Integer, LargeBinary
+from sqlalchemy import select, Index, UniqueConstraint, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -32,6 +32,7 @@ from kavalai.db import (
     db_manager,
     ensure_async_scheme,
     is_sqlite_uri,
+    json_column,
     sqlite_path_from_uri,
     uuid_column,
 )
@@ -157,6 +158,9 @@ class Project(Base):
     cache: Mapped[list["ProjectCache"]] = relationship(
         back_populates="project", cascade="all, delete-orphan", passive_deletes=True
     )
+    provider_credentials: Mapped[list["ProviderCredential"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class ProjectRole(str, PyEnum):
@@ -200,6 +204,49 @@ class ProjectCache(Base):
     project: Mapped["Project"] = relationship(back_populates="cache")
 
     __table_args__ = (Index("idx_project_cache_name", "name"),)
+
+
+class ProviderCredential(Base):
+    """A model provider's key and settings, stored for one project.
+
+    ``ciphertext`` is the API key sealed by
+    :class:`kavalai.backoffice.secrets.SecretBox` under the key ``key_id``
+    names, with ``nonce``; all three are ``NULL`` when only settings are
+    stored (an Ollama host). ``options`` holds the provider's settings that
+    are not secret — a base URL, a Scaleway project id. The key never leaves
+    the server: responses are built by
+    :func:`kavalai.backoffice.providers.provider_status`.
+    """
+
+    __tablename__ = "provider_credentials"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "provider", name="uq_provider_credentials_project_id_provider"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(TEXT, nullable=False)
+    key_id: Mapped[str | None] = mapped_column(TEXT)
+    nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    options: Mapped[dict | None] = mapped_column(json_column())
+    updated_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    project: Mapped["Project"] = relationship(back_populates="provider_credentials")
 
 
 async def is_member(db: AsyncSession, user_id: UUID, project_id: UUID) -> bool:

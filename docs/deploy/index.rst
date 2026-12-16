@@ -385,12 +385,49 @@ server is running. The project databases are not part of the check.
 Access is per project, with ``owner`` and ``viewer`` roles checked server-side
 on every request. The last owner of a project cannot be removed or demoted.
 
+Model-provider keys
+^^^^^^^^^^^^^^^^^^^
+
+The backoffice calls a model itself when it analyses conversations, and those
+calls are billed to whichever account the key belongs to. Each provider's key
+is taken from the project first and from the backoffice's environment second:
+a project's owner may store a key on the **Settings** page, and a project
+without one uses ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ``GEMINI_API_KEY``
+or ``SCW_SECRET_KEY`` of the backoffice process. The agent servers' keys are
+not involved.
+
+A stored key is encrypted with AES-256-GCM under ``KAVALAI_BO_ENCRYPTION_KEY``
+and bound to its project and provider, so a ciphertext copied into another row
+does not decrypt. The key never leaves the server: the API reports only
+whether one is set and where it comes from. A base URL or an Ollama host is
+set by an administrator only, since whoever chooses the address chooses where
+the stored key is sent.
+
+.. code-block:: bash
+
+   export KAVALAI_BO_ENCRYPTION_KEY=$(python -m kavalai.backoffice.secrets generate-key)
+
+To replace the key, move the current one to
+``KAVALAI_BO_ENCRYPTION_KEY_PREVIOUS``, set a new one, restart, and re-encrypt
+what is stored:
+
+.. code-block:: bash
+
+   python -m kavalai.backoffice.secrets rotate
+
+The previous key can be removed once the command has run. A lost key cannot be
+recovered: the stored keys are then entered again.
+
 Production checklist
 --------------------
 
 **Set ``KAVALAI_BO_SESSION_SECRET_KEY``.** The backoffice refuses to start
 without it; there is no development fallback, so a cookie is never signed with
 a key that is also in the documentation.
+
+**Keep the encryption key out of the database's backups.** A backup of the
+backoffice database holds the provider keys encrypted; it stays harmless only
+while ``KAVALAI_BO_ENCRYPTION_KEY`` is stored somewhere else.
 
 **Serve the backoffice over HTTPS.** The session cookie is marked ``Secure``
 by default, so a browser sends it over HTTPS only and a plain-HTTP request to

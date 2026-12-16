@@ -80,6 +80,8 @@ Read by `python -m kavalai.server` and `python -m kavalai.migrate_db agents`.
 | `KAVALAI_BO_PORT` | Port. Default `12800` |
 | `KAVALAI_BO_GOOGLE_CLIENT_ID` / `KAVALAI_BO_GOOGLE_CLIENT_SECRET` | Google OAuth sign-in. **Optional** — set both or neither; with neither, users sign in with a password only (`python -m kavalai.backoffice.users add EMAIL --admin` creates one) |
 | `KAVALAI_BO_SESSION_SECRET_KEY` | Signing key for session cookies. **Required, no development fallback** — the backoffice refuses to start without it |
+| `KAVALAI_BO_ENCRYPTION_KEY` | Key (32 bytes, base64; `python -m kavalai.backoffice.secrets generate-key`) the provider API keys stored in the backoffice are encrypted with. Optional: without it keys cannot be stored and the backoffice's own `OPENAI_API_KEY` etc. apply. **Not** the session key |
+| `KAVALAI_BO_ENCRYPTION_KEY_PREVIOUS` | Earlier encryption keys, comma-separated, read-only while `python -m kavalai.backoffice.secrets rotate` re-encrypts |
 | `KAVALAI_BO_SESSION_COOKIE_SECURE` | Whether the session cookie is `Secure` (sent over HTTPS only). Default `true`; set `false` **only** for a backoffice on plain HTTP (local development) — there a browser refuses a `Secure` cookie and sign-in does not hold |
 | `KAVALAI_BO_FRONTEND_URL` | Where a completed Google sign-in is redirected to. Required only with the Google client |
 

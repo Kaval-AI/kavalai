@@ -104,6 +104,13 @@ check a change against the list before proposing it.
    deployer sets; nothing else drops a record, and an unknown `llm_kwargs` key
    fails the load. `source_ids=[]` returns no hits and `agent_ids=[]` lists no
    sessions — a filter computed to be empty never widens into everything.
+10. **Secrets the backoffice holds never leave the server.** A project's
+    database password and its stored provider API keys are write-only: API
+    answers go through `public_project` and `provider_status`, which report
+    only whether one is set. Provider keys are encrypted
+    (`kavalai/backoffice/secrets.py`, AES-256-GCM under
+    `KAVALAI_BO_ENCRYPTION_KEY`, bound to project and provider), and an
+    address a key would be sent to is set by administrators only.
 
 ## Working copy and git
 

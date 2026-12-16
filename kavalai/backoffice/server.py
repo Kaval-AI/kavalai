@@ -53,9 +53,11 @@ from kavalai.agent_service import (
     summarise_feedback,
 )
 from kavalai.backoffice import db
+from kavalai.backoffice import providers as provider_keys
 from kavalai.backoffice import sessions as agent_sessions
 from kavalai.backoffice.db import is_member, is_owner
 from kavalai.backoffice.embedding_projector import train_pca
+from kavalai.backoffice.secrets import SecretBox, secret_box_from_env
 from kavalai.backoffice.users import (
     hash_password,
     validate_password,
@@ -80,9 +82,9 @@ from kavalai.rag import CollectionRagService, PostgresRagService, SqliteRagServi
 
 app = FastAPI()
 
+# Sessions recorded by evaluation runs; feedback figures leave them out unless
+# asked, since an evaluation is not a person's opinion.
 EVAL_EXTERNAL_ID_PREFIX = "eval:"
-"""The key prefix of the sessions evaluation runs record. Feedback figures
-leave them out unless asked: an evaluation is not a person's opinion."""
 
 FeedbackCondition = Literal["up", "down", "any", "none", "comment", "attachment"]
 
@@ -224,6 +226,15 @@ app.add_middleware(
     domain=None,  # Should be None for localhost/development
     path="/",
 )
+
+
+# Read at import, so a malformed key stops the start-up.
+SECRET_BOX: SecretBox | None = secret_box_from_env()
+if SECRET_BOX is None:
+    logger.info(
+        "KAVALAI_BO_ENCRYPTION_KEY is not set: provider API keys cannot be "
+        "stored in the backoffice; keys from the environment still apply."
+    )
 
 
 def session_user_info(user: db.User) -> dict:
@@ -1433,6 +1444,78 @@ async def projects_remove_member(project_id: UUID, user_id: UUID, request: Reque
     service = ProjectService(db.AsyncBackofficeSession)
     await service.remove_member(project_id, user_id)
     return {"status": "removed"}
+
+
+@app.get("/projects/{project_id}/providers")
+async def project_providers(project_id: UUID, request: Request):
+    """The model providers of a project: whether a key is set and where from.
+
+    Any member may see this; no key ever leaves the server.
+    """
+    assert_logged_in(request)
+    async with get_backoffice_session() as session:
+        await assert_is_member(session, request, project_id)
+        statuses = await provider_keys.provider_status(session, project_id, os.environ)
+    return {"encryption_configured": SECRET_BOX is not None, "providers": statuses}
+
+
+@app.put("/projects/{project_id}/providers/{provider}")
+async def project_store_provider(
+    project_id: UUID, provider: str, request: Request, data: dict = Body(...)
+):
+    """Store a provider's API key and/or settings for a project.
+
+    Owners and administrators only; an address the key would be sent to (a
+    base URL, an Ollama host) administrators only. An empty or missing
+    ``api_key`` keeps the stored key.
+    """
+    assert_logged_in(request)
+    user_info = request.session.get("user_info")
+    options = data.get("options") or {}
+    if not isinstance(options, dict):
+        raise HTTPException(status_code=400, detail="options must be an object.")
+    api_key = data.get("api_key")
+    if api_key is not None and not isinstance(api_key, str):
+        raise HTTPException(status_code=400, detail="api_key must be a string.")
+    async with get_backoffice_session() as session:
+        await assert_is_admin_or_owner(session, request, project_id)
+        try:
+            await provider_keys.store_provider(
+                session,
+                project_id,
+                provider,
+                box=SECRET_BOX,
+                api_key=api_key,
+                options=options,
+                is_admin=bool(user_info.get("is_admin")),
+                user_id=UUID(user_info["id"]),
+            )
+        except provider_keys.ProviderError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    logger.info(
+        f"Provider {provider} of project {project_id} changed by "
+        f"{user_info.get('email')} (key {'replaced' if api_key else 'kept'})."
+    )
+    return {"status": "stored"}
+
+
+@app.delete("/projects/{project_id}/providers/{provider}")
+async def project_remove_provider(project_id: UUID, provider: str, request: Request):
+    """Remove a project's stored key and settings of a provider; the
+    backoffice's environment then applies. Owners and administrators only."""
+    assert_logged_in(request)
+    async with get_backoffice_session() as session:
+        await assert_is_admin_or_owner(session, request, project_id)
+        try:
+            removed = await provider_keys.remove_provider(session, project_id, provider)
+        except provider_keys.ProviderError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    if removed:
+        logger.info(
+            f"Provider {provider} of project {project_id} cleared by "
+            f"{request.session.get('user_info').get('email')}."
+        )
+    return {"status": "removed" if removed else "unchanged"}
 
 
 if __name__ == "__main__":

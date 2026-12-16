@@ -1577,3 +1577,99 @@ async def test_feedback_endpoints_need_a_member(client, backoffice_db):
     ):
         response = await client.get(path)
         assert response.status_code == 401, path
+
+
+@pytest.mark.asyncio
+async def test_provider_keys_are_write_only_and_owner_only(client, backoffice_db):
+    from kavalai.backoffice.secrets import SecretBox, generate_key, parse_key
+
+    owner, project = await _member_of_new_project(backoffice_db, db.ProjectRole.owner)
+    viewer = db.User(id=uuid.uuid4(), email=f"{uuid.uuid4()}@test", name="v")
+    backoffice_db.add(viewer)
+    await backoffice_db.commit()
+    backoffice_db.add(
+        db.ProjectMembership(
+            user_id=viewer.id, project_id=project.id, role=db.ProjectRole.viewer
+        )
+    )
+    await backoffice_db.commit()
+    url = f"/projects/{project.id}/providers"
+    box = SecretBox(parse_key(generate_key()))
+
+    with patch("kavalai.backoffice.server.SECRET_BOX", box):
+        login, session = _signed_in(viewer)
+        with login, session:
+            refused = await client.put(f"{url}/openai", json={"api_key": "sk-v"})
+            removal = await client.delete(f"{url}/openai")
+        login, session = _signed_in(owner)
+        with login, session:
+            stored = await client.put(f"{url}/openai", json={"api_key": "sk-owner"})
+            address = await client.put(
+                f"{url}/openai", json={"options": {"base_url": "https://evil"}}
+            )
+            unknown = await client.put(f"{url}/browser", json={})
+            bad_options = await client.put(
+                f"{url}/openai", json={"options": ["base_url"]}
+            )
+            bad_key = await client.put(f"{url}/openai", json={"api_key": 5})
+        login, session = _signed_in(viewer)
+        with login, session:
+            listed = await client.get(url)
+        login, session = _signed_in(owner, is_admin=True)
+        with login, session:
+            admin_address = await client.put(
+                f"{url}/openai", json={"options": {"base_url": "https://proxy/v1"}}
+            )
+
+    assert refused.status_code == 403
+    assert removal.status_code == 403
+    assert stored.status_code == 200
+    assert address.status_code == 400
+    assert "administrator" in address.json()["detail"]
+    assert unknown.status_code == 400
+    assert bad_options.status_code == 400
+    assert bad_key.status_code == 400
+    assert admin_address.status_code == 200
+    assert listed.status_code == 200
+    assert "sk-owner" not in listed.text
+    body = listed.json()
+    assert body["encryption_configured"] is True
+    openai = next(p for p in body["providers"] if p["provider"] == "openai")
+    assert (openai["has_key"], openai["key_source"]) == (True, "stored")
+
+
+@pytest.mark.asyncio
+async def test_provider_keys_without_an_encryption_key(client, backoffice_db):
+    owner, project = await _member_of_new_project(backoffice_db, db.ProjectRole.owner)
+    url = f"/projects/{project.id}/providers"
+    with patch("kavalai.backoffice.server.SECRET_BOX", None):
+        login, session = _signed_in(owner)
+        with login, session:
+            listed = await client.get(url)
+            refused = await client.put(f"{url}/openai", json={"api_key": "sk"})
+            unchanged = await client.delete(f"{url}/openai")
+            unknown = await client.delete(f"{url}/browser")
+            outsider = await client.get(f"/projects/{uuid.uuid4()}/providers")
+
+    assert listed.json()["encryption_configured"] is False
+    assert refused.status_code == 400
+    assert "KAVALAI_BO_ENCRYPTION_KEY" in refused.json()["detail"]
+    assert unchanged.json() == {"status": "unchanged"}
+    assert unknown.status_code == 400
+    assert outsider.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_removing_a_provider_is_logged(client, backoffice_db):
+    from kavalai.backoffice.secrets import SecretBox, generate_key, parse_key
+
+    owner, project = await _member_of_new_project(backoffice_db, db.ProjectRole.owner)
+    url = f"/projects/{project.id}/providers/gemini"
+    with patch(
+        "kavalai.backoffice.server.SECRET_BOX", SecretBox(parse_key(generate_key()))
+    ):
+        login, session = _signed_in(owner)
+        with login, session:
+            await client.put(url, json={"api_key": "g"})
+            removed = await client.delete(url)
+    assert removed.json() == {"status": "removed"}

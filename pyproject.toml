@@ -78,6 +78,7 @@ fastembed = [
 # its embedding projector.
 backoffice = [
     "authlib",
+    "cryptography",
     "itsdangerous",
     "scikit-learn",
     "sse-starlette",

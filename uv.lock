@@ -2091,6 +2091,7 @@ dependencies = [
 [package.optional-dependencies]
 backoffice = [
     { name = "authlib" },
+    { name = "cryptography" },
     { name = "itsdangerous" },
     { name = "scikit-learn" },
     { name = "sse-starlette" },
@@ -2100,6 +2101,7 @@ common = [
     { name = "asyncpg" },
     { name = "authlib" },
     { name = "crawl4ai" },
+    { name = "cryptography" },
     { name = "fastapi", extra = ["standard"] },
     { name = "fastembed" },
     { name = "google-genai" },
@@ -2150,6 +2152,7 @@ test = [
     { name = "asyncpg" },
     { name = "authlib" },
     { name = "crawl4ai" },
+    { name = "cryptography" },
     { name = "fastapi", extra = ["standard"] },
     { name = "fastembed" },
     { name = "google-genai" },
@@ -2185,6 +2188,7 @@ requires-dist = [
     { name = "asyncpg", marker = "extra == 'runtime'" },
     { name = "authlib", marker = "extra == 'backoffice'" },
     { name = "crawl4ai", marker = "extra == 'webtools'" },
+    { name = "cryptography", marker = "extra == 'backoffice'" },
     { name = "environs" },
     { name = "fastapi", extras = ["standard"], marker = "extra == 'runtime'" },
     { name = "fastembed", marker = "extra == 'fastembed'" },

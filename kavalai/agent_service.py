@@ -471,7 +471,6 @@ async def _boundary_messages(
 
 
 FEEDBACK_CONDITIONS = ("up", "down", "any", "none", "comment", "attachment")
-"""The values :func:`summarise_sessions` accepts in ``feedback``."""
 
 
 def _feedback_condition(conditions: Sequence[str]) -> Any:
