@@ -49,7 +49,7 @@
 
   <ui-card title="Timeline" icon="fa-chart-gantt">
     @if (tasks().length > 0) {
-      <app-task-timeline-chart [tasks]="tasks()" />
+      <app-task-timeline-chart [tasks]="tasks()" [calls]="modelCalls()" />
     } @else {
       <p class="text-muted">No steps to place on the timeline.</p>
     }

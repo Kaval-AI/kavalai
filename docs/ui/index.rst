@@ -362,6 +362,17 @@ can be opened on its own.
          the order it extracted, shown as expandable trees
    :width: 100%
 
+The timeline places each step on the run's time axis and, under a step, the
+tool calls and the model calls it made, in the order they started — so the
+time an agent step spent waiting for the model is visible as bars rather than
+as a gap between its tool calls. A model call records the run that made it
+but not the step, so the timeline assigns it by time: to the step whose span
+holds the call's midpoint and, of several, to the one whose span the call
+fills most closely. Two agent steps that run in parallel branches can
+therefore exchange a call. The model calls of a run are drawn once its list
+of model calls has loaded, which in a conversation means once the run has
+been opened.
+
 Each task records its duration and its status, and exposes the value that
 entered it and the value that left it. Opening a step shows, for a model step,
 the prompt it sent, and its input and output side by side as expandable trees:

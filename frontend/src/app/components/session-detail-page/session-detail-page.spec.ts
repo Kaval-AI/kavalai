@@ -247,6 +247,24 @@ describe('SessionDetailPage', () => {
     expect(agentService.getLLMCallStats).toHaveBeenCalledTimes(2);
   });
 
+  it("draws a run's model calls on its timeline once they have loaded", async () => {
+    agentService.getSessionDetails.and.returnValue(of(details));
+    agentService.getLLMCallStats.and.callFake((_p, _a, _l, _o, filters) =>
+      of(filters?.runId === 'r1-0000000000' ? [makeModelCall({ id: 'c1', run_id: 'r1-0000000000' })] : [])
+    );
+    await render();
+    const [first, second] = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="run"]'));
+    const callRows = (card: HTMLElement) =>
+      card.querySelectorAll('[data-testid="run-timeline"] [data-testid="timeline-row"][data-kind="call"]').length;
+    expect(callRows(first)).toBe(1);
+    expect(callRows(second)).toBe(0);
+
+    // Closing the list keeps what the timeline already drew.
+    query<HTMLButtonElement>('toggle-run-details', first)!.click();
+    await settle(fixture);
+    expect(callRows(first)).toBe(1);
+  });
+
   it('hides and shows a run\'s steps and model calls', async () => {
     agentService.getSessionDetails.and.returnValue(of(details));
     await render();

@@ -21,6 +21,7 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { ChatMessage } from '../../models/chat-message';
+import { LLMCallStat } from '../../models/llm-call-stat';
 import { Run } from '../../models/run';
 import { SessionDetails } from '../../models/session';
 import { Task } from '../../models/task';
@@ -123,6 +124,11 @@ export class SessionDetailPage implements OnInit {
   readonly runs = signal<RunBlock[]>([]);
   /** The runs whose steps and model calls are shown. */
   readonly expanded = signal<ReadonlySet<string>>(new Set());
+  /**
+   * The model calls of the runs whose list has loaded, by run. The timeline
+   * draws them, so a run that was never opened shows its steps alone.
+   */
+  readonly calls = signal<Readonly<Record<string, LLMCallStat[]>>>({});
   readonly unassigned = signal<ChatMessage[]>([]);
   readonly loading = signal(false);
   readonly error = signal('');
@@ -212,6 +218,14 @@ export class SessionDetailPage implements OnInit {
     return this.expanded().has(runId);
   }
 
+  callsOf(runId: string): LLMCallStat[] {
+    return this.calls()[runId] ?? NO_CALLS;
+  }
+
+  setCalls(runId: string, calls: LLMCallStat[]): void {
+    this.calls.update((all) => ({ ...all, [runId]: calls }));
+  }
+
   toggle(runId: string): void {
     const next = new Set(this.expanded());
     if (next.has(runId)) {
@@ -222,6 +236,8 @@ export class SessionDetailPage implements OnInit {
     this.expanded.set(next);
   }
 }
+
+const NO_CALLS: LLMCallStat[] = [];
 
 /** The distinct names of a run's top-level steps, in the order they ran. */
 function stepNames(tasks: Task[]): string[] {

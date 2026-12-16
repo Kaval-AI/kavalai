@@ -80,6 +80,11 @@
   background: var(--color-lime);
 }
 
+[data-kind='call'].tt-bar,
+[data-kind='call'].tt-swatch {
+  background: var(--color-lime-700);
+}
+
 [data-kind='tool'].tt-bar,
 [data-kind='tool'].tt-swatch {
   background: var(--color-slate-500);

@@ -76,7 +76,7 @@
       <section class="run-section" data-testid="run-timeline">
         <h3 class="run-section-title">Timeline</h3>
         @if (block.tasks.length > 0) {
-          <app-task-timeline-chart [tasks]="block.tasks" />
+          <app-task-timeline-chart [tasks]="block.tasks" [calls]="callsOf(block.run.id)" />
         } @else {
           <p class="text-muted">The run recorded no steps.</p>
         }
@@ -108,7 +108,7 @@
         @if (projectId(); as pid) {
           <section class="run-section" data-testid="run-calls">
             <h3 class="run-section-title">Model calls</h3>
-            <app-run-model-calls [projectId]="pid" [runId]="block.run.id" />
+            <app-run-model-calls [projectId]="pid" [runId]="block.run.id" (loaded)="setCalls(block.run.id, $event)" />
           </section>
         }
       }

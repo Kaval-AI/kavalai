@@ -146,7 +146,13 @@ describe('RunTasksPage', () => {
     expect(stat('Steps')).toEqual({ value: '2', hint: '1 failed' });
     expect(stat('Model calls').value).toBe('2');
     expect(stat('Tokens')).toEqual({ value: '2,300', hint: '2,061 in / 239 out' });
-    expect(all('timeline-row').length).toBe(2);
+    // Two steps and, under them, the run's two model calls.
+    expect(all('timeline-row').map((r) => r.getAttribute('data-kind'))).toEqual([
+      'model',
+      'failed',
+      'call',
+      'failed',
+    ]);
     expect(all('task-row').map((r) => r.querySelectorAll('td')[1].textContent!.trim())).toEqual(['fetch', 'compose']);
     expect(agentService.getSessionDetails).toHaveBeenCalledWith('p1', 's1');
   });
