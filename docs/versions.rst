@@ -25,8 +25,9 @@ Added
   ``feedback`` and ``feedback_attachments`` tables of the agent database. A
   report repeated under one ``client_key`` updates the earlier one.
   ``/run_agent`` answers with the ``run_id`` to rate, and
-  ``AgentClient.send_feedback`` sends a report from Python. See
-  :doc:`guides/feedback`.
+  ``AgentClient.send_feedback`` sends a report from Python. The chat
+  widget's ``agentConnector`` gains ``sendFeedback``, which has the shape of
+  ``onFeedback`` and posts to the server. See :doc:`guides/feedback`.
 * **Evaluation of variants, with measurements.** An evaluator grades a
   *target*: an agent server as before, a workflow engine in-process
   (``EngineTarget``), or a class of your own. ``run_experiment`` runs a suite

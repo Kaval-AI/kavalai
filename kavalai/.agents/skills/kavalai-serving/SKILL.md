@@ -123,7 +123,9 @@ the vote, then later the comment, under one key. An unknown run, or another
 agent's, answers 404. Attachments (`"attachments": [{"data_url":
 "data:image/png;base64,…"}]`) are refused unless
 `create_agent_router(..., feedback=FeedbackSettings(attachments=True))` or
-`KAVALAI_AGENT_FEEDBACK_ATTACHMENTS=true`.
+`KAVALAI_AGENT_FEEDBACK_ATTACHMENTS=true`. The chat widget's
+`agentConnector(...).sendFeedback` speaks this already — pass it as the
+widget's `onFeedback`.
 
 ## Calling it from Python
 

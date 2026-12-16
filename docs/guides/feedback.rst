@@ -144,6 +144,25 @@ in an application of its own:
 feedback from a route of its own, with its own admission checks, calls
 :func:`kavalai.server.record_feedback`, which answers in the same HTTP terms.
 
+Sending feedback from the chat widget
+-------------------------------------
+
+The chat widget renders thumbs under each answer when it is given an
+``onFeedback`` callback, and its connector's ``sendFeedback`` is such a
+callback. It posts to the server's ``/feedback``, with the connector's own
+headers, and sends every report about one answer under one ``client_key``:
+
+.. code-block:: javascript
+
+   const connector = KavalChatbot.agentConnector({ url: "/stream_agent" });
+   KavalChatbot.mount({
+     connector: connector,
+     feedbackComment: true,
+     onFeedback: connector.sendFeedback,
+   });
+
+See :doc:`../reference/widget` for the options.
+
 Sending feedback from Python
 ----------------------------
 

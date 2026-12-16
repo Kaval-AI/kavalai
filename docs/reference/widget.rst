@@ -204,13 +204,21 @@ under a prefix serves it at ``<prefix>/stream_agent``.
      - none
      - ``(response, connector)``, awaited for every response before its
        status is examined.
+   * - ``feedbackUrl``
+     - ``url`` with ``/stream_agent`` replaced by ``/feedback``
+     - The feedback endpoint ``sendFeedback`` posts to. Required when ``url``
+       does not end in ``/stream_agent``.
+   * - ``feedbackSource``
+     - ``"kaval-chatbot"``
+     - The ``source`` recorded with each feedback report.
    * - ``fetchImpl``
      - ``fetch``
      - The ``fetch`` implementation, for tests.
 
 The returned connector has ``send(text, onPartial)``, ``reset()``, which
-starts a new conversation, ``conversationId()`` and
-``setConversationId(id)``. A header function is the place for a token that
+starts a new conversation, ``conversationId()``,
+``setConversationId(id)`` and ``sendFeedback(runId, vote, comment, extra)``
+(see `Feedback`_). A header function is the place for a token that
 expires, because it runs again before each message; ``onResponse`` is the
 place to adopt a conversation id the server issues, because it sees the
 response headers before anything else does:
@@ -406,31 +414,36 @@ Feedback
 
 With ``onFeedback`` given, a thumbs-up and a thumbs-down button appear under
 every answer that carries a run id, which ``agentConnector`` takes from the
-``workflow_started`` event. Without ``onFeedback`` nothing is rendered. The
-agent server has no feedback endpoint: feedback is stored by the host,
-wherever it keeps its own records, under the run id that identifies the run
-in the agent database.
+``workflow_started`` event. Without ``onFeedback`` nothing is rendered.
+
+The agent server records feedback in the agent database through
+``POST /feedback`` (:doc:`../guides/feedback`), and the connector's
+``sendFeedback`` has the shape of ``onFeedback``, so passing it is all the
+wiring a deployment of ``kavalai.server`` needs:
 
 .. code-block:: javascript
 
+   const connector = KavalChatbot.agentConnector({ url: "/stream_agent" });
    KavalChatbot.mount({
      connector: connector,
      feedbackComment: true,
-     onFeedback: (runId, vote, comment) =>
-       fetch("/feedback", {
-         method: "POST",
-         headers: { "Content-Type": "application/json" },
-         body: JSON.stringify({ run_id: runId, vote, comment }),
-       }),
+     onFeedback: connector.sendFeedback,
    });
 
 ``vote`` is ``"up"`` or ``"down"`` and ``comment`` is ``null`` for a vote.
 Each click calls ``onFeedback`` at once, and the chosen button carries
 ``aria-pressed="true"``. With ``feedbackComment: true`` a comment box follows
 the first vote on an answer; a submitted comment arrives in a second call
-with the same run id and the current vote, so a host that keeps one record
-per run keeps the latest call. A callback that throws or rejects is logged
-to the console and not retried.
+with the same run id and the current vote. ``sendFeedback`` sends every call
+about one answer under one ``client_key``, which the server merges into one
+record, so a changed vote replaces the earlier one and the comment joins it.
+Its optional fourth argument carries the other fields of a report —
+``rating``, ``correction``, ``tags``, ``attachments``, ``metadata``,
+``author`` — for a host that renders controls of its own. A callback that
+throws or rejects is logged to the console and not retried.
+
+A host that keeps feedback elsewhere passes a function of its own instead;
+the run id identifies the run in the agent database.
 
 Events
 ------

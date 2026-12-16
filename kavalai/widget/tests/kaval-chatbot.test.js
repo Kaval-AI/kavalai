@@ -313,6 +313,71 @@ test("agentConnector: a header function is awaited afresh for every request", as
   assert.equal(seen[2], "acme");
 });
 
+test("agentConnector: sendFeedback posts one keyed report per answer", async () => {
+  const posts = [];
+  const connector = K.agentConnector({
+    url: "/agents/support/stream_agent",
+    storage: "none",
+    headers: { Authorization: "Bearer abc" },
+    fetchImpl: async (url, init) => {
+      posts.push({ url: url, headers: init.headers, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ feedback_id: "fb-1" }) };
+    },
+  });
+
+  assert.deepEqual(await connector.sendFeedback("run-1", "up", null), { feedback_id: "fb-1" });
+  await connector.sendFeedback("run-1", "down", "Wrong opening hours", { rating: 2, tags: ["hours"] });
+  await connector.sendFeedback("run-2", "up", null);
+
+  assert.equal(posts[0].url, "/agents/support/feedback");
+  assert.equal(posts[0].headers.Authorization, "Bearer abc");
+  assert.deepEqual(Object.keys(posts[0].body).sort(), ["client_key", "run_id", "source", "vote"]);
+  assert.equal(posts[0].body.source, "kaval-chatbot");
+  assert.equal(posts[1].body.client_key, posts[0].body.client_key, "one answer, one key");
+  assert.notEqual(posts[2].body.client_key, posts[0].body.client_key);
+  assert.deepEqual(
+    [posts[1].body.vote, posts[1].body.comment, posts[1].body.rating, posts[1].body.tags],
+    ["down", "Wrong opening hours", 2, ["hours"]]
+  );
+});
+
+test("agentConnector: sendFeedback needs an endpoint and a run, and reports a refusal", async () => {
+  const elsewhere = K.agentConnector({ url: "/chat", fetchImpl: async () => null });
+  await assert.rejects(() => elsewhere.sendFeedback("run-1", "up", null), /feedbackUrl is required/);
+
+  const named = K.agentConnector({
+    url: "/chat",
+    feedbackUrl: "/rate",
+    feedbackSource: "qa-tool",
+    storage: "none",
+    fetchImpl: async (url, init) => ({ ok: false, status: 404, url: url, body: init.body }),
+  });
+  await assert.rejects(() => named.sendFeedback(null, "up", null), /run id/);
+  await assert.rejects(
+    () => named.sendFeedback("run-1", "up", null),
+    (error) => error.status === 404 && /status 404/.test(error.message)
+  );
+
+  let seen = null;
+  const tool = K.agentConnector({
+    url: "/chat",
+    feedbackUrl: "/rate",
+    feedbackSource: "qa-tool",
+    storage: "none",
+    fetchImpl: async (url, init) => {
+      seen = { url: url, body: JSON.parse(init.body) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await tool.sendFeedback("run-1", null, null, {
+    attachments: [{ data_url: "data:image/png;base64,iVBORw0KGgo=" }],
+  });
+  assert.equal(seen.url, "/rate");
+  assert.equal(seen.body.source, "qa-tool");
+  assert.equal("vote" in seen.body, false, "an absent vote is not sent");
+  assert.equal(seen.body.attachments.length, 1);
+});
+
 test("agentConnector: onResponse sees every response and can adopt a conversation id", async () => {
   const ids = [];
   const statuses = [];

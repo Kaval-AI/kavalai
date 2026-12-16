@@ -567,10 +567,18 @@ potentially truncated and renders as the block it is becoming.
      The returned object has `send(text, onPartial) -> {text, choices,
      runId}`, `reset()` (a fresh conversation), `conversationId()` and
      `setConversationId(id)`, which a host calls from `onResponse` to adopt
-     an id the server issued. */
+     an id the server issued, and `sendFeedback(runId, vote, comment,
+     extra)`, which has the shape of the widget's `onFeedback`. */
   function agentConnector(options) {
     options = options || {};
     const url = options.url || "/api/chat/stream_agent";
+    const feedbackUrl =
+      options.feedbackUrl ||
+      (/\/stream_agent\/?$/.test(url) ? url.replace(/\/stream_agent\/?$/, "/feedback") : null);
+    const feedbackSource = options.feedbackSource || "kaval-chatbot";
+    /* One key per answer: the server merges every report sent under it, so
+       a vote, a changed vote and a later comment stay one record. */
+    const feedbackKeys = new Map();
     const inputKey = options.inputKey || "message";
     const replyKey = options.replyKey || "agent_response";
     const choicesKey = options.choicesKey || "choices";
@@ -698,11 +706,50 @@ potentially truncated and renders as the block it is becoming.
       }
     }
 
+    /* Posts a report to the server's POST /feedback. `extra` carries the
+       other fields of a report (rating, correction, tags, attachments,
+       metadata, author); a null or undefined value is not sent. Resolves
+       with the server's answer, `{feedback_id}`. */
+    async function sendFeedback(runId, vote, comment, extra) {
+      if (!feedbackUrl) {
+        throw new Error("feedbackUrl is required when url does not end in /stream_agent");
+      }
+      if (!runId) {
+        throw new Error("sendFeedback needs the run id of the answer");
+      }
+      if (!feedbackKeys.has(runId)) {
+        feedbackKeys.set(runId, "kcb-" + randomId());
+      }
+      const fields = Object.assign(
+        { run_id: runId, client_key: feedbackKeys.get(runId), source: feedbackSource },
+        { vote: vote, comment: comment },
+        extra || {}
+      );
+      const body = {};
+      for (const [key, value] of Object.entries(fields)) {
+        if (value !== null && value !== undefined) {
+          body[key] = value;
+        }
+      }
+      const response = await fetchImpl(feedbackUrl, {
+        method: "POST",
+        headers: await requestHeaders(),
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const error = new Error("Feedback request failed with status " + response.status);
+        error.status = response.status;
+        throw error;
+      }
+      return response.json();
+    }
+
     connector = {
       send: send,
       reset: store.reset,
       conversationId: store.current,
       setConversationId: setConversationId,
+      sendFeedback: sendFeedback,
     };
     return connector;
   }

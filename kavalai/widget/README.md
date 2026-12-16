@@ -18,12 +18,13 @@ events, storage modes, feedback, tokens and the stable class list — is
 <link rel="stylesheet" href="kaval-chatbot.css" />
 <script src="kaval-chatbot.js"></script>
 <script>
+  const connector = KavalChatbot.agentConnector({ url: "/stream_agent" });
   const widget = KavalChatbot.mount({
-    connector: KavalChatbot.agentConnector({ url: "/stream_agent" }),
+    connector: connector,
     texts: { title: "Kaval.AI" },
     logo: "roundlogo.png",
     suggestions: ["What is Kaval.AI?"],
-    onFeedback: (runId, vote, comment) => saveFeedback(runId, vote, comment),
+    onFeedback: connector.sendFeedback,
   });
   widget.on("reply", (reply) => console.log(reply.runId));
 </script>
@@ -60,7 +61,9 @@ event and `onFeedback` call.
 - **Storage** — the conversation id lives in `"session"` (default),
   `"local"` or `"none"` (memory only).
 - **Feedback** — thumbs (and, with `feedbackComment`, a comment box) under
-  each answer that has a run id, only when `onFeedback` is given.
+  each answer that has a run id, only when `onFeedback` is given;
+  `connector.sendFeedback` records them through the agent server's
+  `POST /feedback`.
 - **Events** — `widget.on("open" | "close" | "reply" | "error" | "resize" |
   "feedback", cb)` returns an unsubscribe function.
 - **Theming** — every colour, font, size and radius is a `--kcb-*` token.
