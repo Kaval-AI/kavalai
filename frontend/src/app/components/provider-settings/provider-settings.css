@@ -1,0 +1,64 @@
+/* A card among the page's cards: the rhythm of `ui-card + ui-card`, which cannot see through this host. */
+:host {
+  display: block;
+  margin-block: var(--space-5);
+}
+
+.intro {
+  margin: 0 0 var(--space-4);
+}
+
+.provider + .provider {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-base-300);
+}
+
+.provider-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.provider-head h3 {
+  margin: 0;
+}
+
+.changed {
+  margin: 0;
+}
+
+.provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-options {
+  margin: 0;
+}
+
+.provider-options div {
+  display: flex;
+  gap: var(--space-3);
+  margin-bottom: 4px;
+}
+
+.provider-options dt {
+  min-width: 140px;
+  color: var(--color-slate-500);
+}
+
+.provider-options dd {
+  margin: 0;
+  word-break: break-word;
+}

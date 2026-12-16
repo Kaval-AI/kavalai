@@ -21,10 +21,11 @@ import { DailyStats } from '../../core/daily-stats';
 import { Project } from '../../models/project';
 import { UserDetails } from '../../models/user-details';
 import { AgentService } from '../../services/agent-service';
+import { AnalysisService } from '../../services/analysis-service';
 import { FeedbackService } from '../../services/feedback-service';
 import { ProjectService } from '../../services/project-service';
 import { UserService } from '../../services/user-service';
-import { Role, makeFeedbackSummary, makeProject, makeUser, settle, signedInAs } from '../../../testing';
+import { Role, makeAnalysisSummary, makeFeedbackSummary, makeProject, makeUser, settle, signedInAs } from '../../../testing';
 import { ProjectsPage, activeProjectOf, connectionStrings, databaseLabel } from './projects-page';
 
 const SUMMARY = {
@@ -67,6 +68,7 @@ describe('ProjectsPage', () => {
   let projects: jasmine.SpyObj<ProjectService>;
   let agents: jasmine.SpyObj<AgentService>;
   let feedback: jasmine.SpyObj<FeedbackService>;
+  let analysis: jasmine.SpyObj<AnalysisService>;
   let users: jasmine.SpyObj<UserService>;
   let details: BehaviorSubject<UserDetails | null>;
 
@@ -104,6 +106,8 @@ describe('ProjectsPage', () => {
     agents.getDailyStats.and.returnValue(of(daily()));
     feedback = jasmine.createSpyObj<FeedbackService>('FeedbackService', ['getSummary']);
     feedback.getSummary.and.returnValue(of(makeFeedbackSummary({ by_day: [] })));
+    analysis = jasmine.createSpyObj<AnalysisService>('AnalysisService', ['getSummary']);
+    analysis.getSummary.and.returnValue(of(makeAnalysisSummary()));
     await TestBed.configureTestingModule({
       imports: [ProjectsPage],
       providers: [
@@ -111,6 +115,7 @@ describe('ProjectsPage', () => {
         { provide: ProjectService, useValue: projects },
         { provide: AgentService, useValue: agents },
         { provide: FeedbackService, useValue: feedback },
+        { provide: AnalysisService, useValue: analysis },
         { provide: UserService, useValue: signedInAs() },
       ],
     }).compileComponents();
@@ -323,6 +328,101 @@ describe('ProjectsPage', () => {
       await render();
       expect(query('stats-error')).not.toBeNull();
       expect(query('verdicts')).not.toBeNull();
+    });
+  });
+
+  describe('conversation sentiment', () => {
+    /** The texts of an element's children, one per figure. */
+    function parts(testId: string): string[] {
+      return Array.from(query(testId)!.children).map((c) => c.textContent!.replace(/\s+/g, ' ').trim());
+    }
+
+    it('reads the assessments of the last 30 days', async () => {
+      await render();
+      const [projectId, filters] = analysis.getSummary.calls.mostRecent().args;
+      expect(projectId).toBe('p1');
+      const days = (Date.now() - new Date(filters!.start!).getTime()) / 86400000;
+      expect(Math.round(days)).toBe(30);
+    });
+
+    it('shows the distribution, the outcomes, the top issues and the agreement with votes', async () => {
+      analysis.getSummary.and.returnValue(
+        of(makeAnalysisSummary({ issues: { wrong_answer: 2, incomplete: 1, tone: 1, refused: 3 } }))
+      );
+      await render();
+      expect(text('sentiment-assessed')).toBe('10 conversations analysed, last 30 days');
+      const segments = Array.from(query('sentiment-bar')!.querySelectorAll<HTMLElement>('.segment'));
+      expect(segments.map((s) => s.className)).toEqual([
+        'segment segment-positive',
+        'segment segment-negative',
+        'segment segment-mixed',
+      ]);
+      expect(segments.map((s) => s.style.flexGrow)).toEqual(['6', '3', '1']);
+      expect(segments[0].title).toBe('Positive: 6');
+      expect(text('sentiment-positive')).toBe('Positive 6');
+      expect(text('sentiment-neutral')).toBe('Neutral 0');
+      const negative = query<HTMLAnchorElement>('sentiment-negative-link')!;
+      expect(negative.textContent!.trim()).toBe('3');
+      expect(negative.getAttribute('href')).toBe('/conversations?sentiment=negative');
+      expect(parts('sentiment-outcomes')).toEqual(['Outcomes', 'Resolved 6', 'Unresolved 3', 'Abandoned 1']);
+      expect(parts('sentiment-issues')).toEqual(['Top issues', 'Refused 3', 'Wrong answer 2', 'Incomplete 1']);
+      expect(text('sentiment-agreement')).toBe('Agrees with 3 of 4 voted conversations.');
+    });
+
+    it('links no negative count of zero, and says when nothing found an issue or had votes', async () => {
+      analysis.getSummary.and.returnValue(
+        of(
+          makeAnalysisSummary({
+            assessed: 1,
+            sentiments: { positive: 1 },
+            outcomes: { resolved: 1 },
+            issues: {},
+            agreement: { voted: 0, agreeing: 0, up: {}, down: {} },
+          })
+        )
+      );
+      await render();
+      expect(text('sentiment-assessed')).toBe('1 conversation analysed, last 30 days');
+      expect(query('sentiment-negative-link')).toBeNull();
+      expect(text('sentiment-negative')).toBe('Negative 0');
+      expect(parts('sentiment-issues')).toEqual(['Top issues', 'None found']);
+      expect(text('sentiment-agreement')).toBe('No analysed conversation has votes to compare with.');
+    });
+
+    it('says the agreement of a single voted conversation in the singular', async () => {
+      analysis.getSummary.and.returnValue(
+        of(makeAnalysisSummary({ agreement: { voted: 1, agreeing: 0, up: {}, down: { neutral: 1 } } }))
+      );
+      await render();
+      expect(text('sentiment-agreement')).toBe('Agrees with 0 of 1 voted conversation.');
+    });
+
+    it('says so when nothing was analysed, and points to the settings', async () => {
+      analysis.getSummary.and.returnValue(of(makeAnalysisSummary({ assessed: 0, sentiments: {}, outcomes: {}, issues: {} })));
+      await render();
+      expect(text('sentiment-empty')).toContain('No conversation of the last 30 days has been analysed.');
+      expect(query<HTMLAnchorElement>('sentiment-settings')!.getAttribute('href')).toBe('/settings');
+      expect(query('sentiment-bar')).toBeNull();
+    });
+
+    it('shows a spinner while the assessments are read', async () => {
+      analysis.getSummary.and.returnValue(NEVER);
+      await render();
+      expect(query('sentiment-loading')).not.toBeNull();
+      expect(query('feedback-chart')).not.toBeNull();
+    });
+
+    it('shows why the assessments could not be read, and reads them again on Retry', async () => {
+      analysis.getSummary.and.returnValue(throwError(() => httpError(500, 'Backoffice database down')));
+      await render();
+      expect(text('sentiment-error')).toContain('Backoffice database down');
+      expect(query('summary')).not.toBeNull();
+
+      analysis.getSummary.and.returnValue(of(makeAnalysisSummary()));
+      query<HTMLButtonElement>('sentiment-retry')!.click();
+      await settle(fixture);
+      expect(query('sentiment-error')).toBeNull();
+      expect(query('sentiment-bar')).not.toBeNull();
     });
   });
 

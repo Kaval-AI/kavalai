@@ -241,8 +241,9 @@ deployment that keeps its RAG collections in a schema of their own beside the
 runtime tables; left empty, the collections are looked for in the schema above.
 A project's **Overview** shows what its agent database holds; its
 **Settings** page edits it, one card per concern — General, Database (with
-**Test connection**), Access, Members and the **Danger zone**, where the
-project is deleted by typing its name. Administrators create a project with
+**Test connection**), Access, Members, **Model providers**, **Sentiment
+analysis** and the **Danger zone**, where the project is deleted by typing its
+name. Administrators create a project with
 **New project** in the switcher.
 
 The database password is write-only. Every member of a project receives its
@@ -268,6 +269,42 @@ project can be switched to read-write, which changes nothing today, since no
 page writes; the switch exists so that a future page that must write cannot
 do so on a project nobody opened for it.
 
+**Model providers** holds the keys and settings the backoffice uses for the
+project's own model calls — the sentiment analysis below; an agent server
+reads its keys from its own environment. Each provider states where its key
+comes from — **Stored in the backoffice**, **From the environment** with the
+variable named, or **Not set** — and who changed it last. A stored key is
+write-only, for the reason the database password is: every member receives
+the list, and a key shown to a viewer could be spent outside the backoffice.
+The key field is therefore always empty, and typing a key replaces the stored
+one. **Remove**, confirmed by a second click, deletes the project's key and
+settings of a provider, after which the backoffice's environment applies
+again. Keys are encrypted with ``KAVALAI_BO_ENCRYPTION_KEY``; without it the
+card says so and disables the key fields, while the settings that are not
+secret, such as the Ollama host, can still be saved. An address a key is sent
+to — a **Base URL**, the Ollama **Host** — is changed by administrators only,
+since whoever sets it could direct a stored key to a server of their choosing
+and read it there; for an owner the field is disabled with that reason
+beneath it. Owners and administrators store keys and settings; viewers see
+the status and the settings only.
+
+**Sentiment analysis** sets how a model reads the project's finished
+conversations: whether it runs, the **Model** as ``provider/model``, its
+**Reasoning effort** (the provider's default unless one is chosen), the
+**Idle minutes** before a conversation is analysed, how many conversations one
+pass analyses, an optional **Daily limit**, **Instructions** added to the
+judge's prompt, and the external-identifier prefix whose conversations are left
+out, ``eval:`` by default. The analysis cannot be switched on without a model,
+and a model the server does not accept is refused with its reason. Above the
+fields the card states whether this backoffice process runs the worker —
+``KAVALAI_BO_ANALYSIS_WORKER=false`` keeps a process from running it — whether
+a pass is running, when the last pass ran and how many conversations it
+analysed, the error of the last failed pass, and the conversations analysed
+and the judge's input and output tokens of the last 30 days. Owners and
+administrators save the settings; viewers see them read-only. What an
+assessment holds and how the worker proceeds is described in
+:doc:`Analysing conversations in the backoffice <../guides/feedback>`.
+
 .. image:: projectinfopage.png
    :alt: Project overview with the project switcher in the sidebar, the agent
          database's counters, and its activity and tokens per day over the last
@@ -291,7 +328,18 @@ negative count opens the conversations narrowed to those with a thumbs down.
 Feedback is read separately from the other figures, so a database without the
 feedback table still shows its activity, and the reverse. Conversations
 recorded by evaluation runs are left out of every feedback figure: they grade
-the agent, and are not what its users reported. Beneath the charts,
+the agent, and are not what its users reported.
+
+The **Conversation sentiment** card summarises the assessments of the
+conversations started in the last 30 days: one bar divided by sentiment, the
+count of each — the negative count opens the conversations narrowed to those
+assessed as negative — the outcomes, the three most frequent issues, and how
+the assessments compare with the votes: of the assessed conversations whose
+votes all point one way, how many the model judged positive when the votes
+were up, or negative when they were down. Without an assessment in the period
+the card says so and points to the Settings page. It is read apart from the
+other figures, like the feedback, so either can fail without hiding the
+other. Beneath the charts,
 the **Connection strings** card gives the agent database's URI in the forms an
 agent server and a client library take, with the password masked.
 
@@ -371,6 +419,21 @@ kept in the address as ``?feedback=down`` or ``?feedback=up,none``, which is
 how the Overview and the Feedback page link to a narrowed list; **Clear
 filters** removes them with the rest.
 
+The **Sentiment** column shows the sentiment the analysis recorded as a badge
+whose title names the outcome, and a dash for a conversation not analysed.
+The **Sentiment** group of **More filters** narrows the list by sentiment, by
+outcome and by issue kind, and by **Analysed** — any, analysed or not
+analysed. Within each list a conversation matches any checked value; the lists
+and the Feedback group must all match. **Not analysed** and a sentiment,
+outcome or issue exclude each other, since the latter select analysed
+conversations, and choosing one clears the other. The conditions are kept in
+the address as ``?sentiment=negative,mixed``, ``?outcome=unresolved``,
+``?issue=wrong_answer`` and ``?analysed=false``. The assessments are stored in
+the backoffice's database and the conversations in the agent database, so the
+matching conversations are passed from one to the other, and a filter that
+matches more than 10,000 analysed conversations is refused with a request to
+narrow the dates.
+
 
 The task debugger
 -----------------
@@ -404,6 +467,17 @@ Feedback is shown where it belongs. A report on one answer sits in a
 conversation as a whole, or on a run the session no longer holds, sits in a
 **Feedback** card above the runs. Each report appears as on the Feedback page
 described below.
+
+The **Assessment** card above the runs shows what the sentiment analysis
+recorded about the conversation: the sentiment with its score from -1 to 1,
+the outcome, the summary, and each issue with its kind and note, an issue that
+names a run leading to that run's card; the model, its reasoning effort and
+the time of the analysis close it. An issue that names a run is shown in that
+run as well, beside its feedback. Owners and administrators may **Analyse** a
+conversation that has no assessment, or **Analyse again** one that has,
+whether or not the analysis is switched on; it is one model call, billed to
+the project's key, and a refusal — no model configured, or a failed call — is
+shown in the card.
 
 Each task records its duration and its status, and exposes the value that
 entered it and the value that left it. Opening a step shows, for a model step,

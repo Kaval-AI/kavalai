@@ -369,6 +369,9 @@
       }
     </ui-card>
 
+    <app-provider-settings [projectId]="project()!.id" [canEdit]="canConfigureModels()" [isAdmin]="isAdmin()" />
+    <app-analysis-settings [projectId]="project()!.id" [canEdit]="canConfigureModels()" />
+
     @if (project()!.role === 'owner') {
       <ui-card title="Danger zone" icon="fa-triangle-exclamation" tone="danger" data-testid="danger-card">
         <p>

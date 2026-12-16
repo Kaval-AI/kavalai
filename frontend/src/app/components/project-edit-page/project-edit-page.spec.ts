@@ -19,10 +19,22 @@ import { Router, provideRouter } from '@angular/router';
 import { BehaviorSubject, NEVER, Observable, Subject, of, throwError } from 'rxjs';
 import { Project } from '../../models/project';
 import { UserDetails } from '../../models/user-details';
+import { AnalysisService } from '../../services/analysis-service';
 import { ProjectService } from '../../services/project-service';
+import { ProviderService } from '../../services/provider-service';
 import { ToastService } from '../../services/toast-service';
 import { UserService } from '../../services/user-service';
-import { Member, Role, makeMember, makeProject, makeUser, settle, signedInAs } from '../../../testing';
+import {
+  Member,
+  Role,
+  makeAnalysisOverview,
+  makeMember,
+  makeProject,
+  makeProvidersOverview,
+  makeUser,
+  settle,
+  signedInAs,
+} from '../../../testing';
 import { ProjectEditPage } from './project-edit-page';
 
 function httpError(status: number, detail?: string): HttpErrorResponse {
@@ -120,11 +132,17 @@ describe('ProjectEditPage', () => {
       'removeMember',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    const providers = jasmine.createSpyObj<ProviderService>('ProviderService', ['list', 'save', 'remove']);
+    providers.list.and.returnValue(of(makeProvidersOverview()));
+    const analysis = jasmine.createSpyObj<AnalysisService>('AnalysisService', ['getOverview', 'saveSettings']);
+    analysis.getOverview.and.returnValue(of(makeAnalysisOverview()));
     await TestBed.configureTestingModule({
       imports: [ProjectEditPage],
       providers: [
         provideRouter([]),
         { provide: ProjectService, useValue: projects },
+        { provide: ProviderService, useValue: providers },
+        { provide: AnalysisService, useValue: analysis },
         { provide: ToastService, useValue: toast },
         { provide: UserService, useValue: signedInAs() },
       ],
@@ -792,6 +810,36 @@ describe('ProjectEditPage', () => {
       expect(users.setActiveProject).toHaveBeenCalledWith('p9');
       expect(toast.success).toHaveBeenCalledWith('Project created');
       expect(router.navigate).toHaveBeenCalledWith(['/']);
+    });
+  });
+
+  describe('Model providers and sentiment analysis', () => {
+    it('lets an owner change both', async () => {
+      await render('owner');
+      expect(query('provider-save')).not.toBeNull();
+      expect(query('analysis-save')).not.toBeNull();
+    });
+
+    it('lets an administrator change both, even as a viewer of the project', async () => {
+      await render('admin', { projects: [makeProject({ role: 'viewer' })] });
+      expect(query('viewer-note')).not.toBeNull();
+      expect(query('provider-save')).not.toBeNull();
+      expect(query<HTMLInputElement>('provider-option-base_url')!.disabled).toBeFalse();
+      expect(query('analysis-save')).not.toBeNull();
+    });
+
+    it('shows a viewer the status only', async () => {
+      await render('viewer');
+      expect(query('providers-card')).not.toBeNull();
+      expect(query('provider-save')).toBeNull();
+      expect(query('analysis-card')).not.toBeNull();
+      expect(query('analysis-save')).toBeNull();
+    });
+
+    it('is not offered while a project is being created', async () => {
+      await render('admin', { url: '/projects/new' });
+      expect(query('providers-card')).toBeNull();
+      expect(query('analysis-card')).toBeNull();
     });
   });
 });

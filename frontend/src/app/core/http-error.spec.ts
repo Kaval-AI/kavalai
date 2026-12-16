@@ -33,6 +33,30 @@ describe('errorMessage', () => {
     expect(errorMessage(failure(422, { detail: [{ msg: 'Bad' }] }))).toBe('Bad');
   });
 
+  it("words Pydantic's validator errors as their own message", () => {
+    const whole = [{ loc: ['body'], msg: 'Value error, choose a model before switching the analysis on' }];
+    expect(errorMessage(failure(422, { detail: whole }))).toBe('Choose a model before switching the analysis on');
+    const field = [{ loc: ['body', 'model'], msg: 'Value error, the model is named provider/model, e.g. openai/gpt-5-mini' }];
+    expect(errorMessage(failure(422, { detail: field }))).toBe(
+      'model: the model is named provider/model, e.g. openai/gpt-5-mini'
+    );
+  });
+
+  it('joins several validation errors, once each', () => {
+    const detail = [
+      { loc: ['body', 'idle_minutes'], msg: 'Input should be greater than or equal to 1' },
+      { loc: ['body', 'idle_minutes'], msg: 'Input should be greater than or equal to 1' },
+      { loc: ['query', 'limit'], msg: 'Input should be a valid integer' },
+    ];
+    expect(errorMessage(failure(422, { detail }))).toBe(
+      'idle_minutes: Input should be greater than or equal to 1; limit: Input should be a valid integer'
+    );
+  });
+
+  it('falls back when no validation error says anything', () => {
+    expect(errorMessage(failure(422, { detail: [null, { loc: ['body'] }] }), 'Refused.')).toBe('Refused.');
+  });
+
   it('says when the server cannot be reached', () => {
     expect(errorMessage(failure(0, null))).toBe('Cannot reach the server.');
   });

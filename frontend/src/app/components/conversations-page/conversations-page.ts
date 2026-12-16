@@ -13,7 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { Component, DestroyRef, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, WritableSignal, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -21,8 +21,10 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { SessionFeedbackCondition, SessionFilters, SessionSummary } from '../../models/session';
+import { IssueKind, Outcome, Sentiment } from '../../models/analysis';
 import { Agent } from '../../models/agent';
 import { errorMessage } from '../../core/http-error';
+import { humanise, sentimentTone } from '../../core/sentiment';
 import {
   UiAlert,
   UiBadge,
@@ -76,13 +78,76 @@ export const FEEDBACK_OPTIONS: FilterOption<SessionFeedbackCondition>[] = [
   { value: 'attachment', label: 'With screenshot', icon: 'fa-solid fa-image' },
 ];
 
+/** The sentiments the Sentiment group offers. */
+export const SENTIMENT_OPTIONS: FilterOption<Sentiment>[] = [
+  { value: 'positive', label: 'Positive', icon: 'fa-regular fa-face-smile' },
+  { value: 'neutral', label: 'Neutral', icon: 'fa-regular fa-face-meh' },
+  { value: 'negative', label: 'Negative', icon: 'fa-regular fa-face-frown' },
+  { value: 'mixed', label: 'Mixed', icon: 'fa-solid fa-scale-balanced' },
+];
+
+/** The outcomes the Sentiment group offers. */
+export const OUTCOME_OPTIONS: FilterOption<Outcome>[] = [
+  { value: 'resolved', label: 'Resolved', icon: 'fa-solid fa-circle-check' },
+  { value: 'partially_resolved', label: 'Partially resolved', icon: 'fa-solid fa-circle-half-stroke' },
+  { value: 'unresolved', label: 'Unresolved', icon: 'fa-solid fa-circle-xmark' },
+  { value: 'abandoned', label: 'Abandoned', icon: 'fa-solid fa-person-walking-arrow-right' },
+  { value: 'unclear', label: 'Unclear', icon: 'fa-solid fa-circle-question' },
+];
+
+/** The kinds of issue the Sentiment group offers. */
+export const ISSUE_OPTIONS: FilterOption<IssueKind>[] = [
+  { value: 'wrong_answer', label: 'Wrong answer', icon: 'fa-solid fa-xmark' },
+  { value: 'incomplete', label: 'Incomplete', icon: 'fa-solid fa-ellipsis' },
+  { value: 'misunderstood', label: 'Misunderstood', icon: 'fa-solid fa-question' },
+  { value: 'refused', label: 'Refused', icon: 'fa-solid fa-ban' },
+  { value: 'tone', label: 'Tone', icon: 'fa-solid fa-volume-high' },
+  { value: 'error', label: 'Error', icon: 'fa-solid fa-bug' },
+  { value: 'frustration', label: 'Frustration', icon: 'fa-solid fa-face-angry' },
+  { value: 'other', label: 'Other', icon: 'fa-solid fa-tag' },
+];
+
+/** Whether a conversation has an assessment: either (`null`), analysed, or not. */
+export const ANALYSED_OPTIONS: { value: boolean | null; label: string; testid: string }[] = [
+  { value: null, label: 'Any', testid: 'analysed-any' },
+  { value: true, label: 'Analysed', testid: 'analysed-yes' },
+  { value: false, label: 'Not analysed', testid: 'analysed-no' },
+];
+
 /**
- * The feedback conditions of a `feedback` query value (`down`, `up,none`), in
- * the panel's order; unknown and repeated values are dropped.
+ * The values of a comma-separated query value (`up,none`) that `options`
+ * offers, in their order; unknown and repeated values are dropped.
  */
-export function parseFeedbackParam(value: string | null | undefined): SessionFeedbackCondition[] {
+export function parseListParam<T extends string>(value: string | null | undefined, options: FilterOption<T>[]): T[] {
   const given = new Set((value ?? '').split(',').map((v) => v.trim()));
-  return FEEDBACK_OPTIONS.map((o) => o.value).filter((v) => given.has(v));
+  return options.map((o) => o.value).filter((v) => given.has(v));
+}
+
+/** The feedback conditions of a `feedback` query value (`down`, `up,none`). */
+export function parseFeedbackParam(value: string | null | undefined): SessionFeedbackCondition[] {
+  return parseListParam(value, FEEDBACK_OPTIONS);
+}
+
+/** An `analysed` query value: `true`, `false`, or anything else for either. */
+export function parseAnalysedParam(value: string | null | undefined): boolean | null {
+  return value === 'true' ? true : value === 'false' ? false : null;
+}
+
+/** The groups of the "More filters" panel that are lists of conditions, any of which matches. */
+type ListGroup = 'feedback' | 'sentiment' | 'outcome' | 'issue';
+
+/** A list of the panel's conditions; the value type is erased so the lists share one loop. */
+interface ConditionList {
+  values: WritableSignal<string[]>;
+  options: FilterOption<string>[];
+  name: string;
+}
+
+/** An active condition of the panel, shown as a removable chip. */
+export interface FilterChip {
+  group: string;
+  label: string;
+  remove: () => void;
 }
 
 /**
@@ -91,16 +156,19 @@ export function parseFeedbackParam(value: string | null | undefined): SessionFee
  *
  * The toolbar holds the everyday filters, each applied as it changes (the
  * text ones on Enter or Search). **More filters** opens a panel of further
- * groups — today one, Feedback — whose checked conditions are OR-combined
- * within a group and are shown as removable chips under the toolbar. A
- * group is a `fieldset` of its own in the panel's grid, so another group sits
- * beside it without changing the rest.
+ * groups — Feedback and Sentiment — whose checked conditions are OR-combined
+ * within a list and AND-combined across lists, and are shown as removable
+ * chips under the toolbar. A group is a `fieldset` of its own in the panel's
+ * grid, so another group sits beside it without changing the rest.
  *
- * The feedback conditions are kept in the address as `?feedback=up,none`
- * (comma-separated, any of `up`, `down`, `any`, `none`, `comment`,
- * `attachment`), so the Overview and the Feedback page link straight to a
- * filtered list. Changing them replaces the address rather than adding a
- * history entry.
+ * The conditions are kept in the address, comma-separated:
+ * `?feedback=up,none` (any of `up`, `down`, `any`, `none`, `comment`,
+ * `attachment`), `?sentiment=negative,mixed`, `?outcome=unresolved`,
+ * `?issue=wrong_answer` and `?analysed=true|false`, so the Overview and the
+ * Feedback page link straight to a filtered list. Changing them replaces the
+ * address rather than adding a history entry. "Not analysed" excludes the
+ * sentiment, outcome and issue conditions, which select analysed
+ * conversations, so choosing either clears the other.
  *
  * The list endpoint has no total for the current page window, so paging is
  * "Load more": a page shorter than `PAGE_SIZE` is the last one.
@@ -161,12 +229,45 @@ export class ConversationsPage implements OnInit {
   private offset = 0;
 
   readonly feedbackOptions = FEEDBACK_OPTIONS;
-  /** The feedback conditions the list is narrowed to, any of which matches. */
+  readonly sentimentOptions = SENTIMENT_OPTIONS;
+  readonly outcomeOptions = OUTCOME_OPTIONS;
+  readonly issueOptions = ISSUE_OPTIONS;
+  readonly analysedOptions = ANALYSED_OPTIONS;
+  readonly sentimentTone = sentimentTone;
+  readonly humanise = humanise;
+
+  /** The conditions the list is narrowed to; within a list any matches. */
   readonly feedback = signal<SessionFeedbackCondition[]>([]);
+  readonly sentiment = signal<Sentiment[]>([]);
+  readonly outcome = signal<Outcome[]>([]);
+  readonly issue = signal<IssueKind[]>([]);
+  /** Whether the conversations have an assessment; `null` for either. */
+  readonly analysed = signal<boolean | null>(null);
+  /** Each list of conditions: its values, the options it offers, and its name on a chip. */
+  private readonly lists = {
+    feedback: { values: this.feedback, options: FEEDBACK_OPTIONS, name: 'Feedback' },
+    sentiment: { values: this.sentiment, options: SENTIMENT_OPTIONS, name: 'Sentiment' },
+    outcome: { values: this.outcome, options: OUTCOME_OPTIONS, name: 'Outcome' },
+    issue: { values: this.issue, options: ISSUE_OPTIONS, name: 'Issue' },
+  } as Record<ListGroup, ConditionList>;
+
   readonly moreOpen = signal(false);
+  /** The panel's active conditions, in its order. */
+  readonly chips = computed<FilterChip[]>(() => {
+    const chips: FilterChip[] = [];
+    for (const [group, list] of Object.entries(this.lists) as [ListGroup, ConditionList][]) {
+      for (const option of list.options.filter((o) => list.values().includes(o.value))) {
+        chips.push({ group: list.name, label: option.label, remove: () => this.toggle(group, option.value, false) });
+      }
+    }
+    const analysed = this.analysed();
+    if (analysed !== null) {
+      chips.push({ group: 'Sentiment', label: analysed ? 'Analysed' : 'Not analysed', remove: () => this.setAnalysed(null) });
+    }
+    return chips;
+  });
   /** How many conditions the "More filters" panel holds, shown on its button. */
-  readonly extraCount = computed(() => this.feedback().length);
-  readonly activeFeedback = computed(() => FEEDBACK_OPTIONS.filter((o) => this.feedback().includes(o.value)));
+  readonly extraCount = computed(() => this.chips().length);
   private readonly moreButton = viewChild<ElementRef<HTMLButtonElement>>('moreButton');
 
   constructor() {
@@ -180,11 +281,10 @@ export class ConversationsPage implements OnInit {
       if (params['agentId']) this.agentId = params['agentId'];
       if (params['externalId']) this.externalId = params['externalId'];
       this.agentFilter.set(this.agentId);
-      const feedback = parseFeedbackParam(params['feedback']);
-      if (feedback.join(',') !== this.feedback().join(',')) {
-        this.feedback.set(feedback);
-        this.load();
-      }
+      const before = this.queryOf();
+      for (const [group, list] of Object.entries(this.lists)) list.values.set(parseListParam(params[group], list.options));
+      this.analysed.set(parseAnalysedParam(params['analysed']));
+      if (JSON.stringify(this.queryOf()) !== JSON.stringify(before)) this.load();
     });
 
     this.userService.userDetails.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((user) => {
@@ -262,17 +362,23 @@ export class ConversationsPage implements OnInit {
     this.externalId = '';
     this.startDate = window.start;
     this.endDate = window.end;
-    if (this.feedback().length) {
-      this.feedback.set([]);
+    if (this.extraCount()) {
+      this.resetMore();
       this.writeQuery();
     }
     this.load();
   }
 
-  /** The filters of the "More filters" panel, as the API takes them. */
+  /** The filters of the "More filters" panel, as the API takes them; empty lists are left out. */
   private extraFilters(): SessionFilters {
-    const feedback = this.feedback();
-    return feedback.length ? { feedback } : {};
+    const filters: SessionFilters = {};
+    if (this.feedback().length) filters.feedback = this.feedback();
+    if (this.sentiment().length) filters.sentiment = this.sentiment();
+    if (this.outcome().length) filters.outcome = this.outcome();
+    if (this.issue().length) filters.issue = this.issue();
+    const analysed = this.analysed();
+    if (analysed !== null) filters.analysed = analysed;
+    return filters;
   }
 
   toggleMore(): void {
@@ -292,31 +398,60 @@ export class ConversationsPage implements OnInit {
     if (!container.contains(event.relatedTarget as Node | null)) this.closeMore();
   }
 
-  toggleFeedback(condition: SessionFeedbackCondition, checked: boolean): void {
-    const others = this.feedback().filter((v) => v !== condition);
-    this.setFeedback(checked ? [...others, condition] : others);
+  /**
+   * Check or uncheck a condition of a list, keeping the panel's order. A
+   * sentiment, outcome or issue selects analysed conversations, so it clears
+   * "Not analysed".
+   */
+  toggle(group: ListGroup, value: string, checked: boolean): void {
+    const list = this.lists[group];
+    const others = list.values().filter((v) => v !== value);
+    list.values.set(parseListParam((checked ? [...others, value] : others).join(','), list.options));
+    if (checked && group !== 'feedback' && this.analysed() === false) this.analysed.set(null);
+    this.apply();
   }
 
-  removeFeedback(condition: SessionFeedbackCondition): void {
-    this.setFeedback(this.feedback().filter((v) => v !== condition));
+  /** Choose analysed, not analysed (which clears the sentiment, outcome and issue conditions) or either. */
+  setAnalysed(value: boolean | null): void {
+    this.analysed.set(value);
+    if (value === false) {
+      this.sentiment.set([]);
+      this.outcome.set([]);
+      this.issue.set([]);
+    }
+    this.apply();
   }
 
-  clearFeedback(): void {
-    this.setFeedback([]);
+  /** Clear every condition of the panel. */
+  clearMore(): void {
+    this.resetMore();
+    this.apply();
   }
 
-  /** Apply feedback conditions: in the panel's order, into the address, then the list. */
-  private setFeedback(conditions: SessionFeedbackCondition[]): void {
-    this.feedback.set(parseFeedbackParam(conditions.join(',')));
+  private resetMore(): void {
+    for (const list of Object.values(this.lists)) list.values.set([]);
+    this.analysed.set(null);
+  }
+
+  /** Put the panel's conditions into the address, then reload the list. */
+  private apply(): void {
     this.writeQuery();
     this.load();
   }
 
+  /** The panel's conditions as query values: comma-separated lists, `null` for an unset one. */
+  private queryOf(): Record<string, string | null> {
+    const query: Record<string, string | null> = {};
+    for (const [group, list] of Object.entries(this.lists)) query[group] = list.values().join(',') || null;
+    const analysed = this.analysed();
+    query['analysed'] = analysed === null ? null : String(analysed);
+    return query;
+  }
+
   private writeQuery(): void {
-    const feedback = this.feedback().join(',');
     this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { feedback: feedback || null },
+      queryParams: this.queryOf(),
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });

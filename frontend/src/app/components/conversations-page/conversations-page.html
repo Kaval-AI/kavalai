@@ -84,7 +84,7 @@
                   <input
                     type="checkbox"
                     [checked]="feedback().includes(option.value)"
-                    (change)="toggleFeedback(option.value, $any($event.target).checked)"
+                    (change)="toggle('feedback', option.value, $any($event.target).checked)"
                     [attr.data-testid]="'feedback-' + option.value"
                   />
                   <i [class]="option.icon" aria-hidden="true"></i>
@@ -92,15 +92,82 @@
                 </label>
               }
             </fieldset>
+            <fieldset class="filter-group sentiment-group" data-testid="sentiment-filters">
+              <legend>Sentiment</legend>
+              <div class="sub-groups">
+                <div>
+                  <fieldset class="sub-group">
+                    <legend>Sentiment</legend>
+                    @for (option of sentimentOptions; track option.value) {
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          [checked]="sentiment().includes(option.value)"
+                          (change)="toggle('sentiment', option.value, $any($event.target).checked)"
+                          [attr.data-testid]="'sentiment-' + option.value"
+                        />
+                        <i [class]="option.icon" aria-hidden="true"></i>
+                        {{ option.label }}
+                      </label>
+                    }
+                  </fieldset>
+                  <fieldset class="sub-group">
+                    <legend>Analysed</legend>
+                    @for (option of analysedOptions; track option.testid) {
+                      <label class="check">
+                        <input
+                          type="radio"
+                          name="analysed"
+                          [checked]="analysed() === option.value"
+                          (change)="setAnalysed(option.value)"
+                          [attr.data-testid]="option.testid"
+                        />
+                        {{ option.label }}
+                      </label>
+                    }
+                  </fieldset>
+                </div>
+                <fieldset class="sub-group">
+                  <legend>Outcome</legend>
+                  @for (option of outcomeOptions; track option.value) {
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        [checked]="outcome().includes(option.value)"
+                        (change)="toggle('outcome', option.value, $any($event.target).checked)"
+                        [attr.data-testid]="'outcome-' + option.value"
+                      />
+                      <i [class]="option.icon" aria-hidden="true"></i>
+                      {{ option.label }}
+                    </label>
+                  }
+                </fieldset>
+                <fieldset class="sub-group">
+                  <legend>Issue</legend>
+                  @for (option of issueOptions; track option.value) {
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        [checked]="issue().includes(option.value)"
+                        (change)="toggle('issue', option.value, $any($event.target).checked)"
+                        [attr.data-testid]="'issue-' + option.value"
+                      />
+                      <i [class]="option.icon" aria-hidden="true"></i>
+                      {{ option.label }}
+                    </label>
+                  }
+                </fieldset>
+              </div>
+            </fieldset>
           </div>
           <div class="filter-panel-actions">
-            <span class="form-hint">A conversation matching any checked condition is listed.</span>
+            <span class="form-hint">Any checked condition of a list matches; every list must match.</span>
             <button
               type="button"
               uiButton="ghost"
               size="sm"
-              (click)="clearFeedback()"
-              [disabled]="feedback().length === 0"
+              (click)="clearMore()"
+              [disabled]="extraCount() === 0"
               data-testid="clear-more-filters"
             >
               Clear
@@ -114,17 +181,17 @@
     </button>
   </ui-toolbar>
 
-  @if (activeFeedback().length > 0) {
+  @if (chips().length > 0) {
     <ul class="active-filters" aria-label="Active filters" data-testid="active-filters">
-      @for (option of activeFeedback(); track option.value) {
+      @for (chip of chips(); track chip.group + chip.label) {
         <li class="filter-chip" data-testid="filter-chip">
-          <span class="filter-chip-group">Feedback</span>
-          {{ option.label }}
+          <span class="filter-chip-group">{{ chip.group }}</span>
+          {{ chip.label }}
           <button
             type="button"
             class="filter-chip-remove"
-            [attr.aria-label]="'Remove the filter Feedback: ' + option.label"
-            (click)="removeFeedback(option.value)"
+            [attr.aria-label]="'Remove the filter ' + chip.group + ': ' + chip.label"
+            (click)="chip.remove()"
             data-testid="remove-filter"
           >
             <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -178,6 +245,7 @@
               <th class="num">Messages</th>
               <th class="num">Errors</th>
               <th>Feedback</th>
+              <th>Sentiment</th>
             </tr>
           </thead>
           <tbody>
@@ -236,6 +304,19 @@
                     </span>
                   } @else {
                     <span class="text-muted" title="No feedback">—</span>
+                  }
+                </td>
+                <td class="text-nowrap" data-testid="sentiment-cell">
+                  @if (s.assessment; as a) {
+                    <ui-badge
+                      [tone]="sentimentTone(a.sentiment)"
+                      [title]="'Outcome: ' + humanise(a.outcome)"
+                      [attr.aria-label]="humanise(a.sentiment) + ', outcome: ' + humanise(a.outcome)"
+                      data-testid="sentiment-badge"
+                      >{{ humanise(a.sentiment) }}</ui-badge
+                    >
+                  } @else {
+                    <span class="text-muted" title="Not analysed">—</span>
                   }
                 </td>
               </tr>

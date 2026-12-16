@@ -126,6 +126,25 @@ describe('AgentService', () => {
     req.flush({ sessions: [], total_count: 0 });
   });
 
+  it('should repeat the assessment conditions and send whether the conversation was analysed', () => {
+    service
+      .getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, {
+        sentiment: ['negative', 'mixed'],
+        outcome: ['unresolved'],
+        issue: ['wrong_answer'],
+        analysed: true,
+      })
+      .subscribe();
+    const req = httpMock.expectOne(
+      '/api/agents/sessions/proj123?limit=50&offset=0&sentiment=negative&sentiment=mixed' +
+        '&outcome=unresolved&issue=wrong_answer&analysed=true'
+    );
+    expect(req.request.method).toBe('GET');
+    req.flush({ sessions: [], total_count: 0 });
+    service.getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, { analysed: false }).subscribe();
+    httpMock.expectOne('/api/agents/sessions/proj123?limit=50&offset=0&analysed=false').flush({ sessions: [], total_count: 0 });
+  });
+
   it('should render a workflow to SVG text', () => {
     service.renderWorkflowSvg({ nodes: [] }).subscribe((svg) => expect(svg).toBe('<svg/>'));
     const req = httpMock.expectOne('/api/workflows/render-svg');
@@ -153,7 +172,7 @@ describe('AgentService', () => {
   });
 
   it('should fetch the details of one session, its feedback included', () => {
-    const details = { session_id: 's1', messages: [], runs: [], tasks: [], feedback: [] };
+    const details = { session_id: 's1', messages: [], runs: [], tasks: [], feedback: [], assessment: null };
     service.getSessionDetails('proj123', 's1').subscribe((d) => expect(d).toEqual(details));
     const req = httpMock.expectOne('/api/agents/sessions/proj123/s1/details');
     expect(req.request.method).toBe('GET');

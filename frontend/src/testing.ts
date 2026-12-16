@@ -22,10 +22,12 @@ limitations under the License.
  */
 import { ComponentFixture } from '@angular/core/testing';
 import { BehaviorSubject, of } from 'rxjs';
+import { AnalysisOverview, AnalysisSummary, SessionAssessment } from './app/models/analysis';
 import { ChatMessage } from './app/models/chat-message';
 import { FeedbackRecord, FeedbackSummary } from './app/models/feedback';
 import { LLMCallStat } from './app/models/llm-call-stat';
 import { Project } from './app/models/project';
+import { ProviderStatus, ProvidersOverview } from './app/models/provider';
 import { Run } from './app/models/run';
 import { SessionSummary } from './app/models/session';
 import { Task } from './app/models/task';
@@ -112,6 +114,7 @@ export function makeSession(overrides: Partial<SessionSummary> = {}): SessionSum
     votes_up: 0,
     votes_down: 0,
     feedback_count: 0,
+    assessment: null,
     ...overrides,
   };
 }
@@ -226,6 +229,122 @@ export function makeFeedbackSummary(overrides: Partial<FeedbackSummary> = {}): F
     attachments: 1,
     sessions: { total: 20, rated: 4, positive: 3, negative: 1, mixed: 0 },
     by_day: [{ date: '2026-11-24', up: 3, down: 1 }],
+    ...overrides,
+  };
+}
+
+/** A negative, unresolved conversation with one wrong answer in run `r1`. */
+export function makeAssessment(overrides: Partial<SessionAssessment> = {}): SessionAssessment {
+  return {
+    session_id: 's1',
+    agent_id: 'a1',
+    sentiment: 'negative',
+    score: -0.6,
+    outcome: 'unresolved',
+    issues: [{ kind: 'wrong_answer', run_id: 'r1', note: 'The total of claims was wrong.' }],
+    summary: 'The user asked for last month\'s claims and got a wrong total.',
+    model: 'openai/gpt-5-mini',
+    reasoning_effort: 'low',
+    prompt_version: 1,
+    analysed_until: CREATED,
+    prompt_tokens: 1200,
+    completion_tokens: 150,
+    updated_at: CREATED,
+    ...overrides,
+  };
+}
+
+/** The analysis switched on with `openai/gpt-5-mini`, after a quiet pass of three conversations. */
+export function makeAnalysisOverview(overrides: Partial<AnalysisOverview> = {}): AnalysisOverview {
+  return {
+    settings: {
+      enabled: true,
+      model: 'openai/gpt-5-mini',
+      reasoning_effort: null,
+      idle_minutes: 30,
+      max_sessions_per_pass: 50,
+      daily_session_limit: null,
+      instructions: null,
+      exclude_external_id_prefix: 'eval:',
+      updated_at: CREATED,
+      updated_by: 'ada@example.com',
+    },
+    state: {
+      running: false,
+      last_pass_at: CREATED,
+      last_pass_sessions: 3,
+      last_error: null,
+      last_error_at: null,
+    },
+    usage: { sessions: 12, prompt_tokens: 24000, completion_tokens: 1800 },
+    worker_enabled: true,
+    choices: {
+      sentiments: ['positive', 'neutral', 'negative', 'mixed'],
+      outcomes: ['resolved', 'partially_resolved', 'unresolved', 'abandoned', 'unclear'],
+      issue_kinds: ['wrong_answer', 'incomplete', 'misunderstood', 'refused', 'tone', 'error', 'frustration', 'other'],
+      reasoning_efforts: ['minimal', 'low', 'medium', 'high'],
+    },
+    ...overrides,
+  };
+}
+
+/** Ten assessed conversations: six positive, three negative, one mixed; four voted, three agreeing. */
+export function makeAnalysisSummary(overrides: Partial<AnalysisSummary> = {}): AnalysisSummary {
+  return {
+    assessed: 10,
+    average_score: 0.25,
+    sentiments: { positive: 6, negative: 3, mixed: 1 },
+    outcomes: { resolved: 6, unresolved: 3, abandoned: 1 },
+    issues: { wrong_answer: 2, incomplete: 1, tone: 1 },
+    agreement: { voted: 4, agreeing: 3, up: { positive: 2, mixed: 1 }, down: { negative: 1 } },
+    ...overrides,
+  };
+}
+
+/** OpenAI with its key from the environment and no stored setting. */
+export function makeProviderStatus(overrides: Partial<ProviderStatus> = {}): ProviderStatus {
+  return {
+    provider: 'openai',
+    label: 'OpenAI',
+    needs_key: true,
+    has_key: true,
+    key_source: 'environment',
+    key_env: 'OPENAI_API_KEY',
+    options: [{ name: 'base_url', label: 'Base URL', value: null, from_environment: false, admin_only: true }],
+    updated_at: null,
+    updated_by: null,
+    ...overrides,
+  };
+}
+
+/** OpenAI (from the environment), Scaleway (stored) and Ollama (no key), with encryption configured. */
+export function makeProvidersOverview(overrides: Partial<ProvidersOverview> = {}): ProvidersOverview {
+  return {
+    encryption_configured: true,
+    providers: [
+      makeProviderStatus(),
+      makeProviderStatus({
+        provider: 'scaleway',
+        label: 'Scaleway',
+        key_source: 'stored',
+        key_env: 'SCW_SECRET_KEY',
+        options: [
+          { name: 'project_id', label: 'Project ID', value: 'proj-42', from_environment: false, admin_only: false },
+          { name: 'base_url', label: 'Base URL', value: null, from_environment: false, admin_only: true },
+        ],
+        updated_at: CREATED,
+        updated_by: 'ada@example.com',
+      }),
+      makeProviderStatus({
+        provider: 'ollama',
+        label: 'Ollama',
+        needs_key: false,
+        has_key: false,
+        key_source: null,
+        key_env: null,
+        options: [{ name: 'host', label: 'Host', value: null, from_environment: true, admin_only: true }],
+      }),
+    ],
     ...overrides,
   };
 }

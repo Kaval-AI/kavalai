@@ -19,7 +19,10 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, DecimalPipe, NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AgentService } from '../../services/agent-service';
+import { AnalysisService } from '../../services/analysis-service';
+import { ProjectService } from '../../services/project-service';
 import { UserService } from '../../services/user-service';
+import { AssessmentIssue, SessionAssessment } from '../../models/analysis';
 import { ChatMessage } from '../../models/chat-message';
 import { FeedbackRecord } from '../../models/feedback';
 import { LLMCallStat } from '../../models/llm-call-stat';
@@ -32,6 +35,7 @@ import { RunModelCalls } from '../run-model-calls/run-model-calls';
 import { TasksList } from '../tasks-list/tasks-list';
 import { TaskTimelineChart } from '../task-timeline-chart/task-timeline-chart';
 import { errorMessage } from '../../core/http-error';
+import { formatScore, humanise, sentimentTone } from '../../core/sentiment';
 import {
   UiAlert,
   UiBadge,
@@ -43,6 +47,7 @@ import {
   UiInfo,
   UiLoading,
   UiPageHeader,
+  UiSpinner,
   UiStat,
   UiStats,
 } from '../../ui';
@@ -84,10 +89,18 @@ function hasText(message: ChatMessage): boolean {
   return !!message.content && message.content.trim().length > 0;
 }
 
+const NO_ISSUES: AssessmentIssue[] = [];
+
 /**
  * The transcript of one conversation, grouped by run. Each run is a card with
  * its metadata, the messages it recorded and the way to what lies behind it:
  * its tasks, its model calls and its input, output and context as JSON.
+ *
+ * The Assessment card above the runs is what the sentiment analysis recorded
+ * about the conversation; an issue that names a run is also shown in that
+ * run, beside its feedback. Owners and administrators may analyse the
+ * conversation (again) on demand, which is a model call billed to the
+ * project's key.
  */
 @Component({
   selector: 'app-session-detail-page',
@@ -111,6 +124,7 @@ function hasText(message: ChatMessage): boolean {
     UiInfo,
     UiLoading,
     UiPageHeader,
+    UiSpinner,
     UiStat,
     UiStats,
   ],
@@ -121,6 +135,8 @@ export class SessionDetailPage implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly agentService = inject(AgentService);
   private readonly userService = inject(UserService);
+  private readonly projectService = inject(ProjectService);
+  private readonly analysisService = inject(AnalysisService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly sessionId = signal<string | null>(null);
@@ -140,6 +156,23 @@ export class SessionDetailPage implements OnInit {
   readonly error = signal('');
   readonly json = signal<JsonView | null>(null);
 
+  readonly assessment = signal<SessionAssessment | null>(null);
+  /** Whether the user may analyse the conversation: an administrator or an owner of the project. */
+  readonly canAnalyse = signal(false);
+  readonly analysing = signal(false);
+  readonly analyseError = signal('');
+  /** The assessment's issues by the run they name. */
+  readonly issuesByRun = computed(() => {
+    const byRun: Record<string, AssessmentIssue[]> = {};
+    for (const issue of this.assessment()?.issues ?? []) {
+      if (issue.run_id) (byRun[issue.run_id] ??= []).push(issue);
+    }
+    return byRun;
+  });
+  readonly humanise = humanise;
+  readonly sentimentTone = sentimentTone;
+  readonly formatScore = formatScore;
+
   readonly shortId = computed(() => this.sessionId()?.slice(0, 8) ?? '');
   readonly empty = computed(
     () => this.runs().length === 0 && this.unassigned().length === 0 && this.conversationFeedback().length === 0
@@ -156,8 +189,54 @@ export class SessionDetailPage implements OnInit {
       const id = user?.active_project_id && user.active_project_id !== 'None' ? user.active_project_id : null;
       if (id === this.projectId()) return;
       this.projectId.set(id);
+      this.loadRole();
       this.load();
     });
+  }
+
+  /** Whether the user may analyse: administrators always, others when they own the project. */
+  private loadRole(): void {
+    const projectId = this.projectId();
+    this.canAnalyse.set(this.userService.getIsAdmin());
+    if (!projectId || this.canAnalyse()) return;
+    this.projectService.getAll().subscribe({
+      next: (projects) => this.canAnalyse.set(projects.find((p) => p.id === projectId)?.role === 'owner'),
+      // The role is unknown, so the button stays hidden; the server would refuse a viewer anyway.
+      error: () => this.canAnalyse.set(false),
+    });
+  }
+
+  /** Analyse the conversation now and show the new assessment. */
+  analyse(): void {
+    const projectId = this.projectId();
+    const sessionId = this.sessionId();
+    if (!projectId || !sessionId || this.analysing()) return;
+    this.analysing.set(true);
+    this.analyseError.set('');
+    this.analysisService.analyseSession(projectId, sessionId).subscribe({
+      next: (assessment) => {
+        this.analysing.set(false);
+        this.assessment.set(assessment);
+      },
+      error: (err) => {
+        this.analysing.set(false);
+        this.analyseError.set(errorMessage(err, 'The conversation could not be analysed.'));
+      },
+    });
+  }
+
+  issuesOf(runId: string): AssessmentIssue[] {
+    return this.issuesByRun()[runId] ?? NO_ISSUES;
+  }
+
+  /** The position of a run on the page, or `null` when the session no longer lists it. */
+  runIndex(runId: string): number | null {
+    return this.runs().find((b) => b.run.id === runId)?.index ?? null;
+  }
+
+  /** Bring a run's card into view, from an issue that names it. */
+  scrollToRun(runId: string): void {
+    document.getElementById(`run-${runId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   load(): void {
@@ -201,6 +280,8 @@ export class SessionDetailPage implements OnInit {
   }
 
   private group(details: SessionDetails): void {
+    this.assessment.set(details.assessment ?? null);
+    this.analyseError.set('');
     const runIds = new Set(details.runs.map((r) => r.id));
     const messages = details.messages.filter(hasText).sort(byCreated);
     const feedback = [...(details.feedback ?? [])].sort(byCreated);

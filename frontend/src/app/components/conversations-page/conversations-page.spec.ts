@@ -17,12 +17,15 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Params, Router, provideRouter } from '@angular/router';
 import { BehaviorSubject, NEVER, of, throwError } from 'rxjs';
-import { ConversationsPage, parseFeedbackParam } from './conversations-page';
+import { ConversationsPage, parseAnalysedParam, parseFeedbackParam, parseListParam, SENTIMENT_OPTIONS } from './conversations-page';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { SessionSummary } from '../../models/session';
 import { Agent } from '../../models/agent';
-import { makeSession, settle, signedInAs } from '../../../testing';
+import { makeAssessment, makeSession, settle, signedInAs } from '../../../testing';
+
+/** The address with none of the panel's conditions. */
+const NO_QUERY = { feedback: null, sentiment: null, outcome: null, issue: null, analysed: null };
 
 describe('ConversationsPage', () => {
   let fixture: ComponentFixture<ConversationsPage>;
@@ -365,9 +368,18 @@ describe('ConversationsPage', () => {
     }
 
     function check(value: string, checked = true): void {
-      const box = query<HTMLInputElement>(`feedback-${value}`)!;
+      tick(`feedback-${value}`, checked);
+    }
+
+    /** Check or uncheck the checkbox or radio button `testId`. */
+    function tick(testId: string, checked = true): void {
+      const box = query<HTMLInputElement>(testId)!;
       box.checked = checked;
       box.dispatchEvent(new Event('change'));
+    }
+
+    function chips(): string[] {
+      return all('filter-chip').map((c) => c.textContent!.replace(/\s+/g, ' ').trim());
     }
 
     it('opens a panel with the Feedback conditions', async () => {
@@ -405,13 +417,13 @@ describe('ConversationsPage', () => {
       await settle(fixture);
       expect(lastCall().filters).toEqual({ feedback: ['down'] });
       expect(lastCall().offset).toBe(0);
-      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'down' });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: 'down' });
       expect(navigate.calls.mostRecent().args[1]!.replaceUrl).toBeTrue();
 
       check('up');
       await settle(fixture);
       expect(lastCall().filters).toEqual({ feedback: ['up', 'down'] });
-      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'up,down' });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: 'up,down' });
 
       expect(query('more-filters-count')!.textContent!.trim()).toBe('2');
       expect(query('more-filters')!.getAttribute('aria-label')).toBe('More filters, 2 active');
@@ -434,12 +446,12 @@ describe('ConversationsPage', () => {
       remove[0].click();
       await settle(fixture);
       expect(lastCall().filters).toEqual({ feedback: ['none'] });
-      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'none' });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: 'none' });
 
       all('remove-filter')[0].click();
       await settle(fixture);
       expect(lastCall().filters).toEqual({});
-      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: null });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: null });
       expect(query('active-filters')).toBeNull();
     });
 
@@ -479,7 +491,7 @@ describe('ConversationsPage', () => {
       query<HTMLButtonElement>('clear-filters')!.click();
       await settle(fixture);
       expect(lastCall().filters).toEqual({});
-      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: null });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: null });
     });
 
     it('closes on Escape, giving focus back to its button', async () => {
@@ -512,5 +524,161 @@ describe('ConversationsPage', () => {
       expect(parseFeedbackParam(undefined)).toEqual([]);
       expect(parseFeedbackParam('')).toEqual([]);
     });
+
+    it('offers the Sentiment group beside the Feedback one', async () => {
+      await render();
+      await open();
+      const group = query('sentiment-filters')!;
+      expect(group.querySelector('legend')!.textContent).toBe('Sentiment');
+      const lists = Array.from(group.querySelectorAll('.sub-group')).map((g) => [
+        g.querySelector('legend')!.textContent,
+        ...Array.from(g.querySelectorAll('label')).map((l) => l.textContent!.trim()),
+      ]);
+      expect(lists).toEqual([
+        ['Sentiment', 'Positive', 'Neutral', 'Negative', 'Mixed'],
+        ['Analysed', 'Any', 'Analysed', 'Not analysed'],
+        ['Outcome', 'Resolved', 'Partially resolved', 'Unresolved', 'Abandoned', 'Unclear'],
+        [
+          'Issue',
+          'Wrong answer',
+          'Incomplete',
+          'Misunderstood',
+          'Refused',
+          'Tone',
+          'Error',
+          'Frustration',
+          'Other',
+        ],
+      ]);
+      expect(query<HTMLInputElement>('analysed-any')!.checked).toBeTrue();
+    });
+
+    it('combines a sentiment, an outcome and an issue, in the address and as chips', async () => {
+      await render();
+      await open();
+      tick('sentiment-negative');
+      tick('outcome-unresolved');
+      tick('issue-wrong_answer');
+      tick('feedback-down');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({
+        feedback: ['down'],
+        sentiment: ['negative'],
+        outcome: ['unresolved'],
+        issue: ['wrong_answer'],
+      });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({
+        ...NO_QUERY,
+        feedback: 'down',
+        sentiment: 'negative',
+        outcome: 'unresolved',
+        issue: 'wrong_answer',
+      });
+      expect(query('more-filters-count')!.textContent!.trim()).toBe('4');
+      expect(chips()).toEqual(['Feedback Thumbs down', 'Sentiment Negative', 'Outcome Unresolved', 'Issue Wrong answer']);
+      expect(all('remove-filter')[3].getAttribute('aria-label')).toBe('Remove the filter Issue: Wrong answer');
+    });
+
+    it('lets "Not analysed" and a sentiment, outcome or issue exclude each other', async () => {
+      queryParams.next({ sentiment: 'negative', issue: 'tone', feedback: 'down' });
+      await render();
+      await open();
+      tick('analysed-no');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['down'], analysed: false });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: 'down', analysed: 'false' });
+      expect(query<HTMLInputElement>('sentiment-negative')!.checked).toBeFalse();
+      expect(chips()).toEqual(['Feedback Thumbs down', 'Sentiment Not analysed']);
+
+      tick('outcome-abandoned');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['down'], outcome: ['abandoned'] });
+      expect(query<HTMLInputElement>('analysed-any')!.checked).toBeTrue();
+    });
+
+    it('keeps "Analysed" with a sentiment, and goes back to either', async () => {
+      await render();
+      await open();
+      tick('analysed-yes');
+      tick('sentiment-mixed');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ sentiment: ['mixed'], analysed: true });
+      expect(chips()).toEqual(['Sentiment Mixed', 'Sentiment Analysed']);
+
+      tick('analysed-any');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ sentiment: ['mixed'] });
+    });
+
+    it('reads the Sentiment conditions from the address, and removes one with its chip', async () => {
+      queryParams.next({ sentiment: 'mixed,bogus', outcome: 'resolved', analysed: 'true' });
+      await render();
+      expect(lastCall().filters).toEqual({ sentiment: ['mixed'], outcome: ['resolved'], analysed: true });
+      navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      all('remove-filter')[2].click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ sentiment: ['mixed'], outcome: ['resolved'] });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, sentiment: 'mixed', outcome: 'resolved' });
+    });
+
+    it('clears the Sentiment conditions with the panel and with the other filters', async () => {
+      queryParams.next({ issue: 'refused', analysed: 'true' });
+      await render();
+      await open();
+      query<HTMLButtonElement>('clear-more-filters')!.click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+
+      queryParams.next({ analysed: 'false' });
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ analysed: false });
+      query<HTMLButtonElement>('clear-filters')!.click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual(NO_QUERY);
+    });
+
+    it("shows the server's refusal of too broad a filter", async () => {
+      agentService.getSessions.and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 400,
+              error: { detail: 'The filter matches more than 10000 analysed conversations; narrow the dates.' },
+            })
+        )
+      );
+      queryParams.next({ sentiment: 'positive' });
+      await render();
+      expect(query('error')!.textContent).toContain('narrow the dates');
+    });
+
+    it('reads list and analysed values, dropping what it does not know', () => {
+      expect(parseListParam('mixed, negative,x', SENTIMENT_OPTIONS)).toEqual(['negative', 'mixed']);
+      expect(parseAnalysedParam('true')).toBeTrue();
+      expect(parseAnalysedParam('false')).toBeFalse();
+      expect(parseAnalysedParam('yes')).toBeNull();
+      expect(parseAnalysedParam(undefined)).toBeNull();
+    });
+  });
+
+  it('shows the sentiment of each analysed session, its outcome in the title, or a dash', async () => {
+    agentService.getSessions.and.returnValue(
+      page([
+        makeSession({ session_id: 's1', assessment: makeAssessment() }),
+        makeSession({ session_id: 's2', assessment: makeAssessment({ sentiment: 'positive', outcome: 'partially_resolved' }) }),
+        makeSession({ session_id: 's3' }),
+      ])
+    );
+    await render();
+    const cells = all('sentiment-cell');
+    const first = cells[0].querySelector('ui-badge')!;
+    expect(first.textContent!.trim()).toBe('Negative');
+    expect(first.classList).toContain('ui-badge-error');
+    expect(first.getAttribute('title')).toBe('Outcome: Unresolved');
+    expect(cells[1].querySelector('ui-badge')!.classList).toContain('ui-badge-success');
+    expect(cells[1].querySelector('ui-badge')!.getAttribute('title')).toBe('Outcome: Partially resolved');
+    expect(cells[2].textContent!.trim()).toBe('—');
+    expect(cells[2].querySelector('span')!.getAttribute('title')).toBe('Not analysed');
   });
 });

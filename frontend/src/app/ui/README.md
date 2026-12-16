@@ -51,6 +51,10 @@ Outside `ui/`:
   figures and chart data: `satisfaction` (the share of up votes), `percent`,
   `votesLabel`, `coverage` (the share of conversations with a vote), and
   `voteBars` with `FEEDBACK_SERIES` for `app-bar-chart`.
+- `core/sentiment.ts` — the values of a conversation's assessment as the
+  pages show them: `humanise` (`partially_resolved` → `Partially resolved`),
+  `sentimentTone` (the `ui-badge` tone of a sentiment), `formatScore`,
+  `rankCounts` and `sentimentShares`.
 - `src/testing.ts` — the spec helpers (see Testing).
 
 Global primitives in `styles.css`: `.section-tag`, `.wedge-list`,
@@ -105,7 +109,10 @@ Global primitives in `styles.css`: `.section-tag`, `.wedge-list`,
   | 'owner' | 'viewer')` from `src/testing.ts`, with `makeProject({ role })`.
 - Fixtures come from `src/testing.ts` (`makeUser`, `makeProject`, `makeMember`,
   `makeSession`, `makeRun`, `makeTask`, `makeMessage`, `makeModelCall`,
-  `makeFeedback`, `makeFeedbackSummary`, each taking overrides) and `settle(fixture)` lets a fixture finish its work.
+  `makeFeedback`, `makeFeedbackSummary`, `makeAssessment`,
+  `makeAnalysisOverview`, `makeAnalysisSummary`, `makeProviderStatus`,
+  `makeProvidersOverview`, each taking overrides) and `settle(fixture)` lets a
+  fixture finish its work.
 - Services are tested with `HttpTestingController`, asserting URL, method and
   body.
 - New and changed files reach 100% statement coverage

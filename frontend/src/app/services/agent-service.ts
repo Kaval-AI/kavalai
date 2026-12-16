@@ -116,8 +116,14 @@ export class AgentService {
     if (endDate) {
       url += `&end_date=${endDate}`;
     }
-    for (const condition of filters.feedback ?? []) {
-      url += `&feedback=${encodeURIComponent(condition)}`;
+    const lists = { feedback: filters.feedback, sentiment: filters.sentiment, outcome: filters.outcome, issue: filters.issue };
+    for (const [name, values] of Object.entries(lists)) {
+      for (const value of values ?? []) {
+        url += `&${name}=${encodeURIComponent(value)}`;
+      }
+    }
+    if (filters.analysed !== undefined) {
+      url += `&analysed=${filters.analysed}`;
     }
     return this.http.get<any>(url);
   }

@@ -47,7 +47,9 @@ import {
   UiSpinner,
   UiTable,
 } from '../../ui';
+import { AnalysisSettingsCard } from '../analysis-settings/analysis-settings';
 import { activeProjectOf } from '../projects-page/projects-page';
+import { ProviderSettingsCard } from '../provider-settings/provider-settings';
 
 export type ProjectRole = 'owner' | 'viewer';
 
@@ -77,18 +79,23 @@ export interface ConnectionResult {
 /**
  * The settings of the active project (`/settings`), or a new project
  * (`/projects/new`), one card per concern, each saving itself: General,
- * Database (with Test connection), Access, Members and the danger zone. A new
+ * Database (with Test connection), Access, Members, Model providers,
+ * Sentiment analysis and the danger zone. A new
  * project has General, Database and Access and one Create button.
  *
  * Permissions are shown, not only enforced: owners change the settings and
  * delete the project; administrators and owners manage members; viewers see
- * the settings read-only; only administrators create projects. The server
+ * the settings read-only; administrators and owners store model keys and
+ * change the analysis, and only administrators set the addresses a key is
+ * sent to; only administrators create projects. The server
  * checks every one of them.
  */
 @Component({
   selector: 'app-project-edit-page',
   imports: [
+    AnalysisSettingsCard,
     FormsModule,
+    ProviderSettingsCard,
     ReactiveFormsModule,
     RouterLink,
     UiAlert,
@@ -129,6 +136,8 @@ export class ProjectEditPage implements OnInit {
 
   readonly canEdit = computed(() => this.creating || this.project()?.role === 'owner');
   readonly canManageMembers = computed(() => this.isAdmin() || this.project()?.role === 'owner');
+  /** Model keys and the analysis are changed by owners and administrators, like the members. */
+  readonly canConfigureModels = this.canManageMembers;
 
   readonly general = this.fb.nonNullable.group({
     name: ['', [notBlank]],

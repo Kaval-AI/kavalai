@@ -44,6 +44,96 @@
   text-decoration: underline;
 }
 
+/* The sentiment card: one bar split by sentiment, its legend, then outcomes and issues. */
+.sentiment-caption {
+  margin: 0 0 var(--space-2);
+}
+
+.sentiment-bar {
+  display: flex;
+  height: 14px;
+  gap: 2px;
+  background-color: var(--color-base-200);
+}
+
+.segment-positive {
+  background-color: var(--color-success);
+}
+
+.segment-neutral {
+  background-color: var(--color-base-400);
+}
+
+.segment-negative {
+  background-color: var(--color-error);
+}
+
+.segment-mixed {
+  background-color: var(--color-warning);
+}
+
+.segment {
+  flex-basis: 0;
+  min-width: 3px;
+}
+
+.sentiment-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.sentiment-legend dt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-family-accent);
+  font-size: var(--text-xs);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--color-slate-500);
+}
+
+.sentiment-legend dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sentiment-legend dd a {
+  color: var(--color-raspberry);
+  text-decoration: underline;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+}
+
+.sentiment-details p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.sentiment-label {
+  min-width: 90px;
+  font-family: var(--font-family-accent);
+  font-size: var(--text-xs);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--color-slate-500);
+}
+
+.agreement {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-base-200);
+}
+
 /* Chart.js sizes the canvas to its parent, which therefore needs a height. */
 .line-chart {
   position: relative;

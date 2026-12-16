@@ -27,6 +27,66 @@
     <a empty-actions uiButton routerLink="/conversations">Back to conversations</a>
   </ui-empty-state>
 } @else {
+  <ui-card title="Assessment" icon="fa-face-smile" data-testid="assessment">
+    @if (assessment(); as a) {
+      <div class="assessment-verdict">
+        <ui-info label="Sentiment">
+          <ui-badge [tone]="sentimentTone(a.sentiment)" data-testid="assessment-sentiment">{{ humanise(a.sentiment) }}</ui-badge>
+          @if (a.score !== null) {
+            <span class="score mono" title="From -1 (very negative) to 1 (very positive)" data-testid="assessment-score">{{
+              formatScore(a.score)
+            }}</span>
+          }
+        </ui-info>
+        <ui-info label="Outcome"><span data-testid="assessment-outcome">{{ humanise(a.outcome) }}</span></ui-info>
+      </div>
+      @if (a.summary) {
+        <p class="assessment-summary" data-testid="assessment-summary">{{ a.summary }}</p>
+      }
+      @if (a.issues.length > 0) {
+        <h3 class="run-section-title">Issues</h3>
+        <ul class="issues" data-testid="assessment-issues">
+          @for (issue of a.issues; track $index) {
+            <li data-testid="assessment-issue">
+              <ui-badge tone="warning">{{ humanise(issue.kind) }}</ui-badge>
+              @if (issue.run_id && runIndex(issue.run_id); as index) {
+                <button type="button" class="run-link" (click)="scrollToRun(issue.run_id!)" data-testid="issue-run">
+                  Run {{ index }}
+                </button>
+              }
+              <span>{{ issue.note }}</span>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="text-muted" data-testid="assessment-no-issues">The analysis found no issue.</p>
+      }
+      <p class="form-hint assessment-source" data-testid="assessment-source">
+        By <span class="mono">{{ a.model }}</span>@if (a.reasoning_effort) {, {{ a.reasoning_effort }} effort},
+        {{ a.updated_at ?? a.analysed_until | date: 'medium' }}.
+      </p>
+    } @else {
+      <p class="text-muted" data-testid="assessment-none">
+        This conversation has not been analysed. The sentiment analysis is set up under
+        <a routerLink="/settings">Settings</a>.
+      </p>
+    }
+    @if (analyseError()) {
+      <ui-alert data-testid="analyse-error">{{ analyseError() }}</ui-alert>
+    }
+    @if (canAnalyse()) {
+      <div class="card-actions-bar">
+        <button type="button" uiButton="secondary" size="sm" [disabled]="analysing()" (click)="analyse()" data-testid="analyse">
+          @if (analysing()) {
+            <ui-spinner />
+          }
+          {{ assessment() ? 'Analyse again' : 'Analyse' }}
+        </button>
+        <span class="form-hint inline-hint">A model call, billed to the project's key.</span>
+      </div>
+    }
+  </ui-card>
+
   @if (conversationFeedback().length > 0) {
     <ui-card title="Feedback" icon="fa-thumbs-up" data-testid="conversation-feedback">
       <p class="form-hint feedback-hint">About the conversation as a whole rather than one answer.</p>
@@ -49,7 +109,7 @@
   }
 
   @for (block of runs(); track block.run.id) {
-    <ui-card [title]="'Run ' + block.index" icon="fa-play" data-testid="run">
+    <ui-card [title]="'Run ' + block.index" icon="fa-play" [attr.id]="'run-' + block.run.id" data-testid="run">
       @if (block.errors > 0) {
         <ui-badge card-actions tone="error" data-testid="run-errors">
           {{ block.errors }} {{ block.errors === 1 ? 'error' : 'errors' }}
@@ -92,6 +152,20 @@
               <app-feedback-item [feedback]="f" [projectId]="projectId()!" conversationLink="false" agent="false" />
             }
           </div>
+        </section>
+      }
+
+      @if (issuesOf(block.run.id).length > 0) {
+        <section class="run-section" data-testid="run-issues">
+          <h3 class="run-section-title">Issues found by the analysis</h3>
+          <ul class="issues">
+            @for (issue of issuesOf(block.run.id); track $index) {
+              <li>
+                <ui-badge tone="warning">{{ humanise(issue.kind) }}</ui-badge>
+                <span>{{ issue.note }}</span>
+              </li>
+            }
+          </ul>
         </section>
       }
 

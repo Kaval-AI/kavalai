@@ -41,6 +41,7 @@ describe('RunTasksPage', () => {
       makeTask({ id: 't3', name: 'other run', run_id: 'r2' }),
     ],
     feedback: [],
+    assessment: null,
     ...overrides,
   });
 

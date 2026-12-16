@@ -33,10 +33,13 @@ import {
 } from '../../core/daily-stats';
 import { FEEDBACK_SERIES, percent, satisfaction, voteBars, votesLabel } from '../../core/feedback-stats';
 import { errorMessage } from '../../core/http-error';
+import { humanise, rankCounts, sentimentShares } from '../../core/sentiment';
+import { AnalysisSummary } from '../../models/analysis';
 import { FeedbackSummary } from '../../models/feedback';
 import { Project } from '../../models/project';
 import { UserDetails } from '../../models/user-details';
 import { AgentService } from '../../services/agent-service';
+import { AnalysisService } from '../../services/analysis-service';
 import { FeedbackService } from '../../services/feedback-service';
 import { ProjectService } from '../../services/project-service';
 import { UserService } from '../../services/user-service';
@@ -62,6 +65,12 @@ const CHART_DAYS = 7;
 
 /** The days the feedback figures cover: votes are sparse, so a month rather than a week. */
 export const FEEDBACK_DAYS = 30;
+
+/** The days the sentiment card covers, the window the analysis looks back over. */
+export const SENTIMENT_DAYS = 30;
+
+/** The issues the sentiment card names, most frequent first. */
+const TOP_ISSUES = 3;
 
 /** What `GET /agents/summary-stats/{project}` answers. */
 export interface SummaryStats {
@@ -164,6 +173,7 @@ export class ProjectsPage implements OnInit {
   private readonly projectService = inject(ProjectService);
   private readonly agentService = inject(AgentService);
   private readonly feedbackService = inject(FeedbackService);
+  private readonly analysisService = inject(AnalysisService);
   private readonly userService = inject(UserService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -171,6 +181,8 @@ export class ProjectsPage implements OnInit {
   readonly tokenSeries = TOKEN_SERIES;
   readonly feedbackSeries = FEEDBACK_SERIES;
   readonly feedbackDays = FEEDBACK_DAYS;
+  readonly sentimentDays = SENTIMENT_DAYS;
+  readonly humanise = humanise;
   readonly lineOptions = durationChartOptions();
 
   readonly loading = signal(true);
@@ -202,6 +214,14 @@ export class ProjectsPage implements OnInit {
     const summary = this.feedback();
     return summary ? `${votesLabel(summary)} in ${FEEDBACK_DAYS} days` : '';
   });
+
+  /** The assessments of the last `SENTIMENT_DAYS` days, read apart like the feedback. */
+  readonly analysisLoading = signal(false);
+  readonly analysisError = signal('');
+  readonly analysis = signal<AnalysisSummary | null>(null);
+  readonly sentiments = computed(() => sentimentShares(this.analysis()?.sentiments ?? {}));
+  readonly outcomes = computed(() => rankCounts(this.analysis()?.outcomes ?? {}));
+  readonly topIssues = computed(() => rankCounts(this.analysis()?.issues ?? {}).slice(0, TOP_ISSUES));
 
   /** The password an administrator asked to see; listings never carry it. */
   readonly revealedPassword = signal<string | null>(null);
@@ -287,9 +307,11 @@ export class ProjectsPage implements OnInit {
     this.summary.set(null);
     this.daily.set(null);
     this.feedback.set(null);
+    this.analysis.set(null);
     if (project) {
       this.loadStats();
       this.loadFeedback();
+      this.loadAnalysis();
     }
   }
 
@@ -330,6 +352,26 @@ export class ProjectsPage implements OnInit {
       error: (err) => {
         this.feedbackError.set(errorMessage(err, 'The feedback could not be read.'));
         this.feedbackLoading.set(false);
+      },
+    });
+  }
+
+  /** The sentiment analysis of the conversations started in the last `SENTIMENT_DAYS` days. */
+  loadAnalysis(): void {
+    const project = this.project()!;
+    const start = new Date();
+    start.setDate(start.getDate() - SENTIMENT_DAYS);
+    this.analysis.set(null);
+    this.analysisLoading.set(true);
+    this.analysisError.set('');
+    this.analysisService.getSummary(project.id, { start: start.toISOString() }).subscribe({
+      next: (summary) => {
+        this.analysis.set(summary);
+        this.analysisLoading.set(false);
+      },
+      error: (err) => {
+        this.analysisError.set(errorMessage(err, 'The sentiment analysis could not be read.'));
+        this.analysisLoading.set(false);
       },
     });
   }

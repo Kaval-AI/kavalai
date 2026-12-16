@@ -1,0 +1,166 @@
+<ui-card title="Sentiment analysis" icon="fa-face-smile" data-testid="analysis-card">
+  <p class="form-hint intro">
+    A model reads each finished conversation and records the user's sentiment, the outcome and the issues it
+    found. Its calls are billed to the key under Model providers.
+  </p>
+  @if (loading()) {
+    <ui-loading label="Loading the analysis settings" data-testid="analysis-loading" />
+  } @else if (loadError()) {
+    <ui-alert data-testid="analysis-error">
+      {{ loadError() }}
+      <button alert-actions type="button" uiButton="ghost" size="sm" (click)="load()" data-testid="analysis-retry">
+        Retry
+      </button>
+    </ui-alert>
+  } @else {
+    @let o = overview()!;
+    <div class="status" data-testid="analysis-status">
+      <ui-info label="Worker">
+        @if (o.worker_enabled) {
+          <span data-testid="worker-on">Runs in this backoffice</span>
+        } @else {
+          <span data-testid="worker-off">
+            Off in this process: <code>KAVALAI_BO_ANALYSIS_WORKER</code> is false here, so this backoffice analyses
+            nothing on its own. Another replica may.
+          </span>
+        }
+      </ui-info>
+      <ui-info label="Now">
+        @if (o.state.running) {
+          <ui-badge tone="info" data-testid="analysis-running">Running</ui-badge>
+        } @else {
+          <span data-testid="analysis-not-running">Idle</span>
+        }
+      </ui-info>
+      <ui-info label="Last pass">
+        @if (o.state.last_pass_at) {
+          <span data-testid="last-pass"
+            >{{ o.state.last_pass_at | date: 'medium' }} · {{ o.state.last_pass_sessions ?? 0 | number }}
+            {{ o.state.last_pass_sessions === 1 ? 'conversation' : 'conversations' }}</span
+          >
+        } @else {
+          <span data-testid="last-pass">None yet</span>
+        }
+      </ui-info>
+      <ui-info label="Last 30 days">
+        <span data-testid="analysis-usage"
+          >{{ o.usage.sessions | number }} {{ o.usage.sessions === 1 ? 'conversation' : 'conversations' }} ·
+          {{ o.usage.prompt_tokens | number }} input and {{ o.usage.completion_tokens | number }} output tokens</span
+        >
+      </ui-info>
+    </div>
+    @if (o.state.last_error) {
+      <ui-alert data-testid="analysis-last-error">
+        The pass of {{ o.state.last_error_at | date: 'medium' }} failed: {{ o.state.last_error }}
+      </ui-alert>
+    }
+
+    <form [formGroup]="form" (ngSubmit)="save()" novalidate>
+      <label class="switch" for="analysis-enabled">
+        <input id="analysis-enabled" type="checkbox" role="switch" formControlName="enabled" data-testid="analysis-enabled" />
+        <span class="switch-track" aria-hidden="true"></span>
+        <span class="switch-label">Analyse finished conversations</span>
+      </label>
+
+      <div class="field-row">
+        <ui-field
+          label="Model"
+          for="analysis-model"
+          class="grow"
+          hint="provider/model, e.g. openai/gpt-5-mini"
+          [error]="fieldError('model')"
+        >
+          <input
+            id="analysis-model"
+            type="text"
+            formControlName="model"
+            autocomplete="off"
+            placeholder="openai/gpt-5-mini"
+            data-testid="analysis-model"
+          />
+        </ui-field>
+        <ui-field label="Reasoning effort" for="analysis-effort" class="narrow">
+          <select id="analysis-effort" formControlName="reasoning_effort" data-testid="analysis-effort">
+            <option value="">Provider default</option>
+            @for (effort of o.choices.reasoning_efforts; track effort) {
+              <option [value]="effort">{{ humanise(effort) }}</option>
+            }
+          </select>
+        </ui-field>
+      </div>
+
+      <div class="field-row">
+        <ui-field
+          label="Idle minutes"
+          for="analysis-idle"
+          class="narrow"
+          hint="How long a conversation rests before it is analysed."
+          [error]="fieldError('idle_minutes')"
+        >
+          <input id="analysis-idle" type="number" min="1" formControlName="idle_minutes" data-testid="analysis-idle" />
+        </ui-field>
+        <ui-field
+          label="Per pass"
+          for="analysis-per-pass"
+          class="narrow"
+          hint="Conversations one pass analyses, at most."
+          [error]="fieldError('max_sessions_per_pass')"
+        >
+          <input
+            id="analysis-per-pass"
+            type="number"
+            min="1"
+            max="1000"
+            formControlName="max_sessions_per_pass"
+            data-testid="analysis-per-pass"
+          />
+        </ui-field>
+        <ui-field
+          label="Daily limit"
+          for="analysis-daily"
+          class="narrow"
+          hint="Conversations a day, at most; empty for no limit."
+          [error]="fieldError('daily_session_limit')"
+        >
+          <input id="analysis-daily" type="number" min="1" formControlName="daily_session_limit" data-testid="analysis-daily" />
+        </ui-field>
+      </div>
+
+      <ui-field
+        label="Instructions"
+        for="analysis-instructions"
+        hint="Added to the judge's prompt, e.g. what counts as resolved for this agent."
+        [error]="fieldError('instructions')"
+      >
+        <textarea id="analysis-instructions" formControlName="instructions" rows="3" data-testid="analysis-instructions"></textarea>
+      </ui-field>
+
+      <ui-field
+        label="Leave out external ids starting with"
+        for="analysis-exclude"
+        hint="Evaluation runs record theirs as eval:…; empty to analyse every conversation."
+      >
+        <input id="analysis-exclude" type="text" formControlName="exclude_external_id_prefix" data-testid="analysis-exclude" />
+      </ui-field>
+
+      @if (o.settings.updated_at) {
+        <p class="form-hint" data-testid="analysis-changed">
+          Changed {{ o.settings.updated_at | date: 'medium' }}@if (o.settings.updated_by) { by {{ o.settings.updated_by }}}.
+        </p>
+      }
+      @if (saveError()) {
+        <ui-alert data-testid="analysis-save-error">{{ saveError() }}</ui-alert>
+      }
+      @if (canEdit()) {
+        <div class="card-actions-bar">
+          <button type="submit" uiButton [disabled]="saving()" data-testid="analysis-save">
+            @if (saving()) {
+              <ui-spinner />
+            }
+            Save
+          </button>
+        </div>
+      }
+    </form>
+  }
+</ui-card>

@@ -1,0 +1,137 @@
+<ui-card title="Model providers" icon="fa-key" data-testid="providers-card">
+  <p class="form-hint intro">
+    The keys and settings the backoffice uses for this project's own model calls, the sentiment analysis. A
+    stored key is encrypted and never shown again; a provider without one uses the backoffice's environment.
+  </p>
+  @if (loading()) {
+    <ui-loading label="Loading the providers" data-testid="providers-loading" />
+  } @else if (loadError()) {
+    <ui-alert data-testid="providers-error">
+      {{ loadError() }}
+      <button alert-actions type="button" uiButton="ghost" size="sm" (click)="load()" data-testid="providers-retry">
+        Retry
+      </button>
+    </ui-alert>
+  } @else {
+    @if (!encryption()) {
+      <ui-alert tone="warning" data-testid="no-encryption">
+        API keys cannot be stored until <code>KAVALAI_BO_ENCRYPTION_KEY</code> is set on the backoffice. Settings
+        that are not secret, such as the Ollama host, can still be saved.
+      </ui-alert>
+    }
+    @for (p of providers(); track p.provider) {
+      @let status = keyStatus(p);
+      <section class="provider" [attr.data-testid]="'provider-' + p.provider">
+        <header class="provider-head">
+          <h3>{{ p.label }}</h3>
+          <ui-badge [tone]="status.tone" data-testid="key-status">{{ status.text }}</ui-badge>
+          @if (p.updated_at) {
+            <span class="form-hint changed" data-testid="provider-changed"
+              >Changed {{ p.updated_at | date: 'medium' }}@if (p.updated_by) { by {{ p.updated_by }}}</span
+            >
+          }
+        </header>
+
+        @if (canEdit()) {
+          <form class="provider-form" (ngSubmit)="save(p)" novalidate>
+            @if (p.needs_key) {
+              <ui-field
+                label="API key"
+                [for]="p.provider + '-key'"
+                [hint]="encryption() ? 'Typing a key replaces the one in use; the field stays empty.' : ''"
+              >
+                <input
+                  [id]="p.provider + '-key'"
+                  type="password"
+                  name="key"
+                  autocomplete="new-password"
+                  [(ngModel)]="drafts[p.provider].key"
+                  [disabled]="!encryption() || busy() === p.provider"
+                  [placeholder]="p.key_source === 'stored' ? 'Stored — type to replace' : 'Type the key to store it'"
+                  data-testid="provider-key"
+                />
+              </ui-field>
+            }
+            @for (o of p.options; track o.name) {
+              <ui-field
+                [label]="o.label"
+                [for]="p.provider + '-' + o.name"
+                [hint]="editable(o) ? '' : 'Only an administrator can change it: the key is sent to this address.'"
+              >
+                <input
+                  [id]="p.provider + '-' + o.name"
+                  type="text"
+                  [name]="o.name"
+                  autocomplete="off"
+                  [(ngModel)]="drafts[p.provider].options[o.name]"
+                  [disabled]="!editable(o) || busy() === p.provider"
+                  [placeholder]="placeholder(o)"
+                  [attr.data-testid]="'provider-option-' + o.name"
+                />
+              </ui-field>
+            }
+            @if (errors()[p.provider]) {
+              <ui-alert data-testid="provider-save-error">{{ errors()[p.provider] }}</ui-alert>
+            }
+            <div class="provider-actions">
+              <button
+                type="submit"
+                uiButton="secondary"
+                size="sm"
+                [disabled]="busy() === p.provider || !update(p)"
+                data-testid="provider-save"
+              >
+                @if (busy() === p.provider && confirming() !== p.provider) {
+                  <ui-spinner />
+                }
+                Save
+              </button>
+              @if (stored(p)) {
+                @if (confirming() === p.provider) {
+                  <span class="confirm">
+                    <button
+                      type="button"
+                      uiButton="danger"
+                      size="sm"
+                      [disabled]="busy() === p.provider"
+                      (click)="remove(p)"
+                      data-testid="provider-confirm-remove"
+                    >
+                      @if (busy() === p.provider) {
+                        <ui-spinner />
+                      }
+                      Remove the stored key and settings
+                    </button>
+                    <button type="button" uiButton="ghost" size="sm" (click)="cancelRemove()" data-testid="provider-cancel-remove">
+                      Cancel
+                    </button>
+                  </span>
+                } @else {
+                  <button
+                    type="button"
+                    uiButton="ghost"
+                    size="sm"
+                    [disabled]="busy() === p.provider"
+                    (click)="remove(p)"
+                    data-testid="provider-remove"
+                  >
+                    Remove
+                  </button>
+                }
+              }
+            </div>
+          </form>
+        } @else if (p.options.length) {
+          <dl class="provider-options" data-testid="provider-options">
+            @for (o of p.options; track o.name) {
+              <div>
+                <dt>{{ o.label }}</dt>
+                <dd [class.mono]="!!o.value">{{ o.value ?? placeholder(o) }}</dd>
+              </div>
+            }
+          </dl>
+        }
+      </section>
+    }
+  }
+</ui-card>

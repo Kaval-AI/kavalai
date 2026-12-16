@@ -143,6 +143,81 @@
         </div>
       }
     </ui-card>
+    <ui-card title="Conversation sentiment" icon="fa-face-smile" fill data-testid="sentiment-card">
+      @if (analysis(); as a) {
+        @if (a.assessed === 0) {
+          <p class="text-muted" data-testid="sentiment-empty">
+            No conversation of the last {{ sentimentDays }} days has been analysed. The sentiment analysis is
+            switched on under <a routerLink="/settings" data-testid="sentiment-settings">Settings</a>.
+          </p>
+        } @else {
+          <p class="form-hint sentiment-caption" data-testid="sentiment-assessed">
+            {{ a.assessed | number }} {{ a.assessed === 1 ? 'conversation' : 'conversations' }} analysed, last
+            {{ sentimentDays }} days
+          </p>
+          <div class="sentiment-bar" role="img" [attr.aria-label]="'Sentiment of ' + a.assessed + ' conversations'" data-testid="sentiment-bar">
+            @for (s of sentiments(); track s.name) {
+              @if (s.count > 0) {
+                <span [class]="'segment segment-' + s.name" [style.flex-grow]="s.count" [title]="s.label + ': ' + s.count"></span>
+              }
+            }
+          </div>
+          <dl class="sentiment-legend">
+            @for (s of sentiments(); track s.name) {
+              <div [attr.data-testid]="'sentiment-' + s.name">
+                <dt><span [class]="'swatch segment-' + s.name" aria-hidden="true"></span>{{ s.label }}</dt>
+                <dd>
+                  @if (s.name === 'negative' && s.count > 0) {
+                    <a
+                      routerLink="/conversations"
+                      [queryParams]="{ sentiment: 'negative' }"
+                      title="The conversations analysed as negative"
+                      data-testid="sentiment-negative-link"
+                      >{{ s.count | number }}</a
+                    >
+                  } @else {
+                    {{ s.count | number }}
+                  }
+                </dd>
+              </div>
+            }
+          </dl>
+          <div class="sentiment-details">
+            <p data-testid="sentiment-outcomes">
+              <span class="sentiment-label">Outcomes</span>
+              @for (o of outcomes(); track o.name) {
+                <span class="sentiment-item">{{ humanise(o.name) }} {{ o.count | number }}</span>
+              }
+            </p>
+            <p data-testid="sentiment-issues">
+              <span class="sentiment-label">Top issues</span>
+              @for (i of topIssues(); track i.name) {
+                <span class="sentiment-item">{{ humanise(i.name) }} {{ i.count | number }}</span>
+              } @empty {
+                <span class="text-muted">None found</span>
+              }
+            </p>
+          </div>
+          <p class="form-hint agreement" data-testid="sentiment-agreement">
+            @if (a.agreement.voted > 0) {
+              Agrees with {{ a.agreement.agreeing | number }} of {{ a.agreement.voted | number }} voted
+              {{ a.agreement.voted === 1 ? 'conversation' : 'conversations' }}.
+            } @else {
+              No analysed conversation has votes to compare with.
+            }
+          </p>
+        }
+      } @else if (analysisError()) {
+        <ui-alert data-testid="sentiment-error">
+          {{ analysisError() }}
+          <button alert-actions type="button" uiButton="ghost" size="sm" (click)="loadAnalysis()" data-testid="sentiment-retry">
+            Retry
+          </button>
+        </ui-alert>
+      } @else {
+        <ui-loading label="Reading the sentiment analysis" data-testid="sentiment-loading" />
+      }
+    </ui-card>
   </div>
 
   <ui-card title="Connection strings" icon="fa-plug" data-testid="connection-card">

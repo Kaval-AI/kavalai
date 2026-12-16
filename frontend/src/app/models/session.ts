@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import { IssueKind, Outcome, Sentiment, SessionAssessment } from './analysis';
 import { ChatMessage } from './chat-message';
 import { FeedbackRecord } from './feedback';
 import { Run } from './run';
@@ -38,6 +39,8 @@ export interface SessionSummary {
   votes_down: number;
   /** Every feedback report on the session, with or without a vote. */
   feedback_count: number;
+  /** The sentiment analysis of the conversation, or `null` when it has none. */
+  assessment: SessionAssessment | null;
 }
 
 /**
@@ -49,10 +52,16 @@ export type SessionFeedbackCondition = 'up' | 'down' | 'any' | 'none' | 'comment
 /**
  * The conversation list's filters beyond the positional ones of
  * `AgentService.getSessions`. A list holds conditions of which any may match;
- * further groups of conditions join this object as fields of their own.
+ * the groups must all match. `analysed: false` keeps the conversations
+ * without an assessment and cannot be combined with `sentiment`, `outcome`
+ * or `issue`, which select analysed ones.
  */
 export interface SessionFilters {
   feedback?: SessionFeedbackCondition[];
+  sentiment?: Sentiment[];
+  outcome?: Outcome[];
+  issue?: IssueKind[];
+  analysed?: boolean;
 }
 
 export interface SessionDetails {
@@ -62,4 +71,6 @@ export interface SessionDetails {
   tasks: Task[];
   /** The session's feedback, oldest first. */
   feedback: FeedbackRecord[];
+  /** The sentiment analysis of the conversation, or `null` when it has none. */
+  assessment: SessionAssessment | null;
 }
