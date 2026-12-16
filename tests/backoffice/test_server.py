@@ -1405,3 +1405,175 @@ async def test_a_taken_email_address_is_a_conflict_not_an_outage(client, backoff
             response.json()["detail"]
             == "A user with this email address already exists."
         )
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+
+async def _sqlite_project_with_feedback(backoffice_db, tmp_path):
+    """A SQLite project whose agent server recorded votes, a comment and a
+    screenshot, one of them on an evaluation session."""
+    import base64
+
+    from kavalai.agent_service import AgentService
+    from kavalai.db import db_manager
+    from kavalai.feedback import FeedbackIn, FeedbackSettings
+
+    path = str(tmp_path / "agents.db")
+    await db_manager.init_sqlite(db_path=path)
+    service = AgentService(db_manager.get_sqlite_sessionmaker(db_path=path))
+    agent, rated, run = await service.initialize_workflow_run(agent_name="support")
+    _, quiet, _ = await service.initialize_workflow_run(agent_name="support")
+    _, _, eval_run = await service.initialize_workflow_run(
+        agent_name="support", external_id="eval:x:case"
+    )
+    await service.add_feedback(
+        FeedbackIn(
+            run_id=run.id,
+            vote="down",
+            rating=2,
+            comment="Wrong **price**",
+            tags=["price"],
+            attachments=[
+                {"data_url": "data:image/png;base64," + base64.b64encode(PNG).decode()}
+            ],
+        ),
+        settings=FeedbackSettings(attachments=True),
+    )
+    await service.add_feedback(FeedbackIn(run_id=eval_run.id, vote="up"))
+
+    project = db.Project(id=uuid.uuid4(), name="local", db_type="sqlite", db_name=path)
+    backoffice_db.add(project)
+    await backoffice_db.commit()
+    return project, agent, rated, quiet, run
+
+
+async def test_feedback_is_read_from_the_project_database(
+    client, backoffice_db, tmp_path
+):
+    project, agent, rated, quiet, run = await _sqlite_project_with_feedback(
+        backoffice_db, tmp_path
+    )
+
+    with (
+        patch("kavalai.backoffice.server.assert_logged_in"),
+        patch(
+            "kavalai.backoffice.server.get_project_and_assert_access",
+            return_value=project,
+        ),
+    ):
+        summary = (await client.get(f"/projects/{project.id}/feedback/summary")).json()
+        assert (summary["votes_up"], summary["votes_down"]) == (0, 1)
+        assert summary["sessions"] == {
+            "total": 2,
+            "rated": 1,
+            "positive": 0,
+            "negative": 1,
+            "mixed": 0,
+        }
+        with_eval = (
+            await client.get(
+                f"/projects/{project.id}/feedback/summary",
+                params={"include_eval": "true", "agent_id": str(agent.id)},
+            )
+        ).json()
+        assert with_eval["votes_up"] == 1
+
+        page = (await client.get(f"/projects/{project.id}/feedback")).json()
+        assert page["total_count"] == 1
+        (record,) = page["items"]
+        assert (record["vote"], record["rating"], record["comment"]) == (
+            "down",
+            2,
+            "Wrong **price**",
+        )
+        assert record["run_id"] == str(run.id)
+        assert record["agent_name"] == "support"
+        (attachment,) = record["attachments"]
+        assert attachment["media_type"] == "image/png"
+
+        filtered = await client.get(
+            f"/projects/{project.id}/feedback",
+            params=[("vote", "up"), ("include_eval", "true")],
+        )
+        assert filtered.json()["total_count"] == 1
+        refused = await client.get(
+            f"/projects/{project.id}/feedback", params={"vote": "sideways"}
+        )
+        assert refused.status_code == 422
+        refused = await client.get(
+            f"/projects/{project.id}/feedback", params={"rating": 6}
+        )
+        assert refused.status_code == 422
+
+        image = await client.get(
+            f"/projects/{project.id}/feedback/attachments/{attachment['id']}"
+        )
+        assert image.status_code == 200
+        assert image.content == PNG
+        assert image.headers["content-type"] == "image/png"
+        assert image.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in image.headers["content-security-policy"]
+        missing = await client.get(
+            f"/projects/{project.id}/feedback/attachments/{uuid.uuid4()}"
+        )
+        assert missing.status_code == 404
+
+        listed = (
+            await client.get(
+                f"/agents/sessions/{project.id}", params=[("feedback", "down")]
+            )
+        ).json()
+        assert [s["session_id"] for s in listed["sessions"]] == [str(rated.id)]
+        assert listed["sessions"][0]["votes_down"] == 1
+        listed = (
+            await client.get(
+                f"/agents/sessions/{project.id}", params=[("feedback", "none")]
+            )
+        ).json()
+        assert [s["session_id"] for s in listed["sessions"]] == [str(quiet.id)]
+        refused = await client.get(
+            f"/agents/sessions/{project.id}", params=[("feedback", "sideways")]
+        )
+        assert refused.status_code == 422
+
+        details = (
+            await client.get(f"/agents/sessions/{project.id}/{rated.id}/details")
+        ).json()
+        assert [f["comment"] for f in details["feedback"]] == ["Wrong **price**"]
+
+
+async def test_an_attachment_of_an_unexpected_type_is_served_as_bytes(
+    client, backoffice_db, tmp_path
+):
+    project, *_ = await _sqlite_project_with_feedback(backoffice_db, tmp_path)
+    stored = MagicMock(id=uuid.uuid4(), media_type="image/svg+xml", data=b"<svg/>")
+
+    with (
+        patch("kavalai.backoffice.server.assert_logged_in"),
+        patch(
+            "kavalai.backoffice.server.get_project_and_assert_access",
+            return_value=project,
+        ),
+        patch(
+            "kavalai.backoffice.server.get_feedback_attachment",
+            AsyncMock(return_value=stored),
+        ),
+    ):
+        response = await client.get(
+            f"/projects/{project.id}/feedback/attachments/{stored.id}"
+        )
+
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"].endswith('.bin"')
+
+
+async def test_feedback_endpoints_need_a_member(client, backoffice_db):
+    project_id = uuid.uuid4()
+    for path in (
+        f"/projects/{project_id}/feedback",
+        f"/projects/{project_id}/feedback/summary",
+        f"/projects/{project_id}/feedback/attachments/{uuid.uuid4()}",
+    ):
+        response = await client.get(path)
+        assert response.status_code == 401, path

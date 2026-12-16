@@ -467,6 +467,9 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
         external_id="eval:",
         start_date=start,
         end_date=end,
+        feedback=["down"],
+        session_ids=[agent_id],
+        exclude_session_ids=[],
         limit=5,
         offset=10,
     )
@@ -481,6 +484,9 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
                 external_id_prefix="eval:",
                 start=start,
                 end=end,
+                feedback=["down"],
+                session_ids=[agent_id],
+                exclude_session_ids=[],
                 limit=5,
                 offset=10,
             ),
@@ -493,8 +499,44 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
                 external_id_prefix=None,
                 start=None,
                 end=None,
+                feedback=None,
+                session_ids=None,
+                exclude_session_ids=None,
                 limit=50,
                 offset=0,
             ),
         ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_session_details_carry_the_feedback_oldest_first(sessions_db):
+    from kavalai.db import Feedback
+
+    agent = Agent(id=uuid4(), name="Rated")
+    session = Session(id=uuid4(), agent_id=agent.id)
+    run = Run(id=uuid4(), session_id=session.id)
+    sessions_db.add_all([agent, session, run])
+    await sessions_db.commit()
+    now = datetime.now(timezone.utc)
+    first = Feedback(
+        agent_id=agent.id,
+        session_id=session.id,
+        run_id=run.id,
+        vote=-1,
+        comment="Wrong",
+        created_at=now - timedelta(minutes=1),
+    )
+    second = Feedback(
+        agent_id=agent.id, session_id=session.id, rating=4, created_at=now
+    )
+    sessions_db.add_all([first, second])
+    await sessions_db.commit()
+
+    details = await get_session_details(sessions_db, session.id)
+
+    assert [(f.vote, f.rating, f.comment) for f in details.feedback] == [
+        ("down", None, "Wrong"),
+        (None, 4, None),
+    ]
+    assert details.feedback[0].run_id == run.id

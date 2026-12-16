@@ -21,6 +21,7 @@ import os
 import pickle
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -33,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 try:
     import uvicorn
     from authlib.integrations.starlette_client import OAuth
-    from fastapi import Body, FastAPI, HTTPException, Request, status
+    from fastapi import Body, FastAPI, HTTPException, Query, Request, status
     from sse_starlette.sse import EventSourceResponse
     from starlette.middleware.sessions import SessionMiddleware
     from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -45,7 +46,12 @@ except ImportError as exc:
     ) from exc
 
 from kavalai import stats as agent_stats
-from kavalai.agent_service import AgentService
+from kavalai.agent_service import (
+    AgentService,
+    get_feedback_attachment,
+    list_feedback,
+    summarise_feedback,
+)
 from kavalai.backoffice import db
 from kavalai.backoffice import sessions as agent_sessions
 from kavalai.backoffice.db import is_member, is_owner
@@ -68,10 +74,17 @@ from kavalai.backoffice.project_service import (
 )
 from kavalai.crud import delete, get_all, get_one, insert, select, update
 from kavalai.db import Agent, db_manager
+from kavalai.feedback import FEEDBACK_MEDIA_TYPES, FeedbackPage, FeedbackSummary
 from kavalai.llm_clients.streamer import StreamContent, Streamer
 from kavalai.rag import CollectionRagService, PostgresRagService, SqliteRagService
 
 app = FastAPI()
+
+EVAL_EXTERNAL_ID_PREFIX = "eval:"
+"""The key prefix of the sessions evaluation runs record. Feedback figures
+leave them out unless asked: an evaluation is not a person's opinion."""
+
+FeedbackCondition = Literal["up", "down", "any", "none", "comment", "attachment"]
 
 
 @asynccontextmanager
@@ -814,6 +827,7 @@ async def agents_get_sessions(
     external_id: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
+    feedback: list[FeedbackCondition] | None = Query(None),
     limit: int = 50,
     offset: int = 0,
 ):
@@ -822,6 +836,9 @@ async def agents_get_sessions(
     ``external_id`` matches the session's caller-supplied key as a prefix.
     Evaluation runs record their sessions as ``eval:{tag}:{case}``, so this is
     the click-through from a failing case to the conversation that produced it.
+    ``feedback`` (repeatable) keeps the sessions whose feedback matches any of
+    the conditions — ``up``, ``down``, ``any``, ``none``, ``comment``,
+    ``attachment``.
     """
     assert_logged_in(request)
     project = await get_project_and_assert_access(request, project_id)
@@ -834,6 +851,7 @@ async def agents_get_sessions(
             external_id=external_id,
             start_date=start_date,
             end_date=end_date,
+            feedback=feedback,
             limit=limit,
             offset=offset,
         )
@@ -851,6 +869,118 @@ async def agents_get_session_details(
 
     async with get_project_session(project) as session:
         return await agent_sessions.get_session_details(session, session_id)
+
+
+@app.get("/projects/{project_id}/feedback/summary", response_model=FeedbackSummary)
+async def projects_feedback_summary(
+    project_id: UUID,
+    request: Request,
+    agent_id: UUID | None = None,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    include_eval: bool = False,
+):
+    """Feedback added up: votes, ratings, conversation verdicts and votes per
+    day. Sessions recorded by evaluation runs are left out unless
+    ``include_eval``."""
+    assert_logged_in(request)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_project_session(project) as session:
+        return await summarise_feedback(
+            session,
+            [agent_id] if agent_id else None,
+            exclude_external_id_prefix=None
+            if include_eval
+            else EVAL_EXTERNAL_ID_PREFIX,
+            start=start_date,
+            end=end_date,
+        )
+
+
+@app.get("/projects/{project_id}/feedback", response_model=FeedbackPage)
+async def projects_feedback(
+    project_id: UUID,
+    request: Request,
+    agent_id: UUID | None = None,
+    session_id: UUID | None = None,
+    run_id: UUID | None = None,
+    vote: list[Literal["up", "down"]] | None = Query(None),
+    rating: int | None = Query(None, ge=1, le=5),
+    has_comment: bool | None = None,
+    has_attachments: bool | None = None,
+    tag: str | None = None,
+    search: str | None = None,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    include_eval: bool = False,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Recorded feedback, newest first, with the attachments listed but not
+    their bytes. ``vote`` is repeatable; ``search`` matches the comment and
+    the correction."""
+    assert_logged_in(request)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_project_session(project) as session:
+        return await list_feedback(
+            session,
+            [agent_id] if agent_id else None,
+            session_id=session_id,
+            run_id=run_id,
+            votes=vote,
+            rating=rating,
+            has_comment=has_comment,
+            has_attachments=has_attachments,
+            tag=tag,
+            search=search,
+            exclude_external_id_prefix=None
+            if include_eval
+            else EVAL_EXTERNAL_ID_PREFIX,
+            start=start_date,
+            end=end_date,
+            limit=limit,
+            offset=offset,
+        )
+
+
+ATTACHMENT_EXTENSIONS = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+
+
+@app.get("/projects/{project_id}/feedback/attachments/{attachment_id}")
+async def projects_feedback_attachment(
+    project_id: UUID, attachment_id: UUID, request: Request
+):
+    """The bytes of one feedback attachment.
+
+    Served under the type that was checked when it was recorded, never
+    sniffed, with a policy that lets the browser display the image and do
+    nothing else: the file came from whoever could reach the chat.
+    """
+    assert_logged_in(request)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_project_session(project) as session:
+        attachment = await get_feedback_attachment(session, attachment_id)
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    media_type = attachment.media_type
+    if media_type not in FEEDBACK_MEDIA_TYPES:
+        media_type = "application/octet-stream"
+    extension = ATTACHMENT_EXTENSIONS.get(media_type, "bin")
+    return Response(
+        content=attachment.data,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": f'inline; filename="attachment-{attachment.id}.{extension}"',
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 async def _query_model_calls(project: db.Project, query):

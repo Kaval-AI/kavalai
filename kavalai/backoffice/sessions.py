@@ -22,8 +22,14 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import asc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kavalai.agent_service import SessionSummary, SessionsResponse, summarise_sessions
+from kavalai.agent_service import (
+    SessionSummary,
+    SessionsResponse,
+    list_feedback,
+    summarise_sessions,
+)
 from kavalai.db import ChatMessage, Run, Task
+from kavalai.feedback import FeedbackRecord
 
 __all__ = [
     "ChatMessageSummary",
@@ -105,16 +111,18 @@ class ChatMessageSummary(BaseModel):
 
 
 class SessionDetails(BaseModel):
-    """Full detail of one session: its messages, runs and tasks.
+    """Full detail of one session: its messages, runs, tasks and feedback.
 
     Powers the per-conversation detail view in the backoffice, bundling the
-    session's chat transcript together with all of its runs and tasks.
+    session's chat transcript together with all of its runs and tasks, and
+    the feedback people reported about it, oldest first.
     """
 
     session_id: UUID
     messages: list[ChatMessageSummary]
     runs: list[RunSummary]
     tasks: list[TaskSummary]
+    feedback: list[FeedbackRecord] = []
 
 
 async def get_sessions_summary(
@@ -124,6 +132,9 @@ async def get_sessions_summary(
     external_id: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
+    feedback: list[str] | None = None,
+    session_ids: list[UUID] | None = None,
+    exclude_session_ids: list[UUID] | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SessionsResponse:
@@ -134,7 +145,8 @@ async def get_sessions_summary(
     agent. ``search`` matches message content; ``external_id`` matches the
     session's caller-supplied key as a prefix. The two are separate because
     they answer different questions — "what did someone ask about" versus
-    "show me this exact conversation".
+    "show me this exact conversation". ``feedback``, ``session_ids`` and
+    ``exclude_session_ids`` are those of :func:`summarise_sessions`.
     """
     return await summarise_sessions(
         session,
@@ -143,6 +155,9 @@ async def get_sessions_summary(
         external_id_prefix=external_id,
         start=start_date,
         end=end_date,
+        feedback=feedback,
+        session_ids=session_ids,
+        exclude_session_ids=exclude_session_ids,
         limit=limit,
         offset=offset,
     )
@@ -152,7 +167,7 @@ async def get_session_details(
     session: AsyncSession,
     session_id: UUID,
 ) -> SessionDetails:
-    """The transcript, runs and tasks of one session."""
+    """The transcript, runs, tasks and feedback of one session."""
     msg_stmt = (
         select(ChatMessage)
         .where(ChatMessage.session_id == session_id)
@@ -200,6 +215,12 @@ async def get_session_details(
     task_result = await session.execute(task_stmt)
     tasks = [TaskSummary.model_validate(t) for t in task_result.scalars().all()]
 
+    page = await list_feedback(session, session_id=session_id, limit=1000)
+
     return SessionDetails(
-        session_id=session_id, messages=messages, runs=runs, tasks=tasks
+        session_id=session_id,
+        messages=messages,
+        runs=runs,
+        tasks=tasks,
+        feedback=list(reversed(page.items)),
     )
