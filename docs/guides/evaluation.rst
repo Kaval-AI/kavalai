@@ -413,6 +413,60 @@ A whole file of cases runs the same way through
    (:doc:`../reference/config`).
 
 
+Comparing two versions of a workflow
+------------------------------------
+
+A suite answers "is this agent right?". The question before a change of model,
+of a parameter or of a prompt is a different one: "is the other version as
+right, and what does it cost in seconds and tokens?". That takes the same cases
+on both versions, and measurements beside the verdicts.
+
+No server is needed for it. An :class:`~kavalai.eval.EngineTarget` runs an
+engine in the process of the script, so a script builds one engine per version
+and hands them to :func:`~kavalai.eval.run_experiment` as named *variants*:
+
+.. code-block:: python
+
+   from kavalai.eval import (
+       EngineTarget, compare_variants, format_comparison, load_suite,
+       run_experiment,
+   )
+
+   variants = {
+       "low": EngineTarget(build_engine(reasoning_effort="low")),
+       "high": EngineTarget(build_engine(reasoning_effort="high")),
+   }
+   results = await run_experiment(load_suite("eval_cases.yaml"), variants, repeat=3)
+   print(format_comparison(compare_variants(results)))
+
+.. code-block:: text
+
+   variant  passed  median  p95    first  calls  prompt  completion
+   low      28/30   4.1s    7.9s   1.2s   3.0    5210    410
+   high     30/30   9.6s    15.2s  3.8s   3.0    5210    1630
+
+   case        low   high
+   president   3/3   3/3
+   no_budget   1/3   3/3
+
+Every result carries what its run measured: the seconds it took, the seconds
+until the first streamed content — how long a user looks at nothing — and the
+model calls and tokens the engine counted. The variants run one after the
+other and the cases one at a time, so no run is slowed by another beside it.
+``repeat`` runs each case several times: a model's speed varies from call to
+call, and one run is an anecdote.
+
+What a variant *is* stays the script's business: another ``llm_model``, other
+``llm_kwargs``, another prompt, a different graph altogether. The evaluation
+only requires that each answers the suite's inputs with the suite's output
+fields.
+
+An agent behind an API of its own is graded the same way. A target is any
+object with an asynchronous ``run(inputs, external_id)`` that returns a
+:class:`~kavalai.eval.TargetRun`; pass it as ``target=`` to an evaluator, or as
+a variant.
+
+
 Grading against a world you do not control
 ------------------------------------------
 

@@ -21,7 +21,7 @@ from typing import Any, Optional
 import httpx
 from pydantic import BaseModel
 
-from kavalai.eval.base import AgentEvaluator, EvalResult
+from kavalai.eval.base import AgentEvaluator, EvalResult, EvalTarget
 from kavalai.llm_clients.base_client import BaseLlmClient
 from kavalai.workflow.clients import build_parameters, make_client
 
@@ -66,12 +66,13 @@ class JudgeEvaluator(AgentEvaluator):
     needs no API key.
 
     Args:
-        base_url: Where the agent server listens.
+        base_url: Where the agent server listens, when no ``target`` is given.
         username: HTTP Basic Auth user, if the server requires one.
         password: HTTP Basic Auth password.
         timeout: Seconds to wait for one agent run.
         tag: Names this run inside each case's ``external_id``.
         transport: Optional httpx transport, used by tests.
+        target: What to grade instead of the server at ``base_url``.
         model: ``provider/model`` of the judge.
         llm_client: A ready-made judge client, overriding ``model``.
         llm_parameters: ``llm_kwargs`` for the judge (temperature, timeouts,
@@ -93,7 +94,7 @@ class JudgeEvaluator(AgentEvaluator):
 
     def __init__(
         self,
-        base_url: str,
+        base_url: Optional[str] = None,
         username: Optional[str] = None,
         password: Optional[str] = None,
         timeout: float = 120.0,
@@ -103,6 +104,7 @@ class JudgeEvaluator(AgentEvaluator):
         llm_client: Optional[BaseLlmClient] = None,
         prompt: str = JUDGE_PROMPT,
         llm_parameters: Optional[dict] = None,
+        target: Optional[EvalTarget] = None,
     ) -> None:
         super().__init__(
             base_url,
@@ -111,6 +113,7 @@ class JudgeEvaluator(AgentEvaluator):
             timeout=timeout,
             tag=tag,
             transport=transport,
+            target=target,
         )
         self.model = model
         self.prompt = prompt
@@ -173,32 +176,14 @@ class JudgeEvaluator(AgentEvaluator):
             )
 
         try:
-            output = (
-                await self.run_agent(inputs, external_id=self.external_id(name))
-            ).model_dump()
+            run = await self.run_case(inputs, name)
         except Exception as e:
-            return EvalResult(
-                name=name,
-                passed=False,
-                reason=f"the agent run failed: {e}",
-                inputs=inputs,
-            )
+            return self.failed_run(name, inputs, e)
 
         try:
-            verdict = await self.judge(inputs, output, expected)
+            verdict = await self.judge(inputs, run.output, expected)
         except Exception as e:
-            return EvalResult(
-                name=name,
-                passed=False,
-                reason=f"the judge failed: {e}",
-                inputs=inputs,
-                output=output,
-            )
+            return self.graded(name, inputs, run, False, f"the judge failed: {e}")
 
-        return EvalResult(
-            name=name,
-            passed=verdict.passed,
-            reason="" if verdict.passed else (verdict.reason or "the judge said no"),
-            inputs=inputs,
-            output=output,
-        )
+        reason = "" if verdict.passed else (verdict.reason or "the judge said no")
+        return self.graded(name, inputs, run, verdict.passed, reason)

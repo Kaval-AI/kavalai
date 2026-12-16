@@ -81,6 +81,10 @@ A case
    * - ``expected``
      - A mapping of output field to expected value or matcher for a simple
        case; a plain-language criterion for a judged one.
+   * - ``meta``
+     - A free mapping the application keeps with the case: where the case
+       came from, what its expected value was computed from. The evaluators
+       never read it.
 
 Two combinations are refused by :class:`~kavalai.eval.EvalCase` itself, because
 both would otherwise pass on any answer whatsoever:
@@ -247,6 +251,42 @@ returns one :class:`~kavalai.eval.EvalResult` per case in file order.
 ``on_result`` is called with each verdict as it arrives — it is how the CLI
 prints progress, and how a test can stream one.
 
+Targets and ``run_experiment``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An evaluator grades a *target*. Given a ``base_url`` it builds an
+:class:`~kavalai.eval.AgentServerTarget`; given ``target=`` it grades that
+instead. :class:`~kavalai.eval.EngineTarget` runs a
+:class:`~kavalai.WorkflowEngine` in this process, and anything with an
+asynchronous ``run(inputs, external_id)`` that returns a
+:class:`~kavalai.eval.TargetRun` is a target of your own
+(:class:`~kavalai.eval.EvalTarget`).
+
+.. code-block:: python
+
+   from kavalai.eval import (
+       EngineTarget, compare_variants, format_comparison, load_suite,
+       run_experiment,
+   )
+
+   results = await run_experiment(
+       load_suite("eval_cases.yaml"),
+       {"baseline": EngineTarget(engine_a), "candidate": EngineTarget(engine_b)},
+       repeat=3,
+       tag="december",
+   )
+   print(format_comparison(compare_variants(results)))
+
+:func:`~kavalai.eval.run_experiment` takes ``variants`` (name to target),
+``repeat``, ``judge_model``, ``judge_parameters``, ``tag`` and ``on_result``,
+and returns the results per variant. A session is recorded under
+``eval:{tag}:{variant}:{case}``. :func:`~kavalai.eval.compare_variants` returns
+a :class:`~kavalai.eval.Comparison`: per variant the runs, the passes, the
+median and 95th-percentile seconds, the median seconds to the first streamed
+content and the average model calls and tokens of a run; per case how many of
+its runs passed under each variant.
+:func:`~kavalai.eval.format_comparison` prints both as tables.
+
 The evaluators
 ~~~~~~~~~~~~~~
 
@@ -310,6 +350,17 @@ Overriding the judge:
      - What was sent to the agent.
    * - ``output``
      - What the agent answered, or ``None`` when the run never got that far.
+   * - ``variant``
+     - The variant the case ran on, in a run of ``run_experiment``.
+   * - ``duration_seconds``
+     - Wall-clock time of the agent run, without the judge's time. ``None``
+       when the run failed.
+   * - ``first_event_seconds``
+     - Time until the first streamed content. ``None`` when the target does
+       not stream (an agent server), or the workflow streams nothing.
+   * - ``model_calls``, ``prompt_tokens``, ``completion_tokens``
+     - What the run spent. ``None`` when the target cannot see it, as an
+       agent server cannot.
 
 ``check_output``
 ~~~~~~~~~~~~~~~~

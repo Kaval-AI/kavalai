@@ -19,6 +19,14 @@ Google OAuth. One backoffice migration.
 Added
 ^^^^^
 
+* **Evaluation of variants, with measurements.** An evaluator grades a
+  *target*: an agent server as before, a workflow engine in-process
+  (``EngineTarget``), or a class of your own. ``run_experiment`` runs a suite
+  on several named variants and ``compare_variants`` /
+  ``format_comparison`` set them side by side. ``EvalResult`` gains
+  ``duration_seconds``, ``first_event_seconds``, ``model_calls``,
+  ``prompt_tokens``, ``completion_tokens`` and ``variant``, and a case may
+  carry a free ``meta`` mapping. See :doc:`guides/evaluation`.
 * **OpenTelemetry export.** ``WorkflowEngine(telemetry=OtelTelemetry())``
   exports every run as a trace — run, node, tool call and model call spans,
   named after the OpenTelemetry GenAI semantic conventions (version 1.41) —

@@ -28,11 +28,24 @@ by :func:`~kavalai.eval.eval_runner.run_suite`, or from the command line with
 ``kavalai-eval``.
 """
 
-from kavalai.eval.base import AgentEvaluator, EvalResult
+from kavalai.eval.base import (
+    AgentEvaluator,
+    AgentServerTarget,
+    EngineTarget,
+    EvalResult,
+    EvalTarget,
+    TargetRun,
+)
 from kavalai.eval.eval_runner import (
+    CaseComparison,
+    Comparison,
     EvalCase,
     EvalSuite,
+    VariantSummary,
+    compare_variants,
+    format_comparison,
     load_suite,
+    run_experiment,
     run_suite,
 )
 from kavalai.eval.judge_evaluator import (
@@ -45,6 +58,10 @@ from kavalai.eval.simple_evaluator import SimpleEvaluator, check_output
 __all__ = [
     "AgentEvaluator",
     "EvalResult",
+    "EvalTarget",
+    "TargetRun",
+    "AgentServerTarget",
+    "EngineTarget",
     "SimpleEvaluator",
     "check_output",
     "JudgeEvaluator",
@@ -54,4 +71,10 @@ __all__ = [
     "EvalSuite",
     "load_suite",
     "run_suite",
+    "run_experiment",
+    "compare_variants",
+    "format_comparison",
+    "Comparison",
+    "VariantSummary",
+    "CaseComparison",
 ]

@@ -151,22 +151,9 @@ class SimpleEvaluator(AgentEvaluator):
             broken case cannot end a whole run.
         """
         try:
-            output = (
-                await self.run_agent(inputs, external_id=self.external_id(name))
-            ).model_dump()
+            run = await self.run_case(inputs, name)
         except Exception as e:
-            return EvalResult(
-                name=name,
-                passed=False,
-                reason=f"the agent run failed: {e}",
-                inputs=inputs,
-            )
+            return self.failed_run(name, inputs, e)
 
-        failures = check_output(output, expected)
-        return EvalResult(
-            name=name,
-            passed=not failures,
-            reason="; ".join(failures),
-            inputs=inputs,
-            output=output,
-        )
+        failures = check_output(run.output, expected)
+        return self.graded(name, inputs, run, not failures, "; ".join(failures))

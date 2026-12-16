@@ -42,7 +42,9 @@ cases:
 
 Per case: `name` (required, and what its session is recorded under), `type`
 (`simple` default, or `judge`), `input` (validated against the agent's input
-type before the call), `expected`.
+type before the call), `expected`, and `meta` — a free mapping the application
+keeps with the case (where it came from, what its expected value was computed
+from) and the evaluators never read.
 
 **There is deliberately no `base_url` key.** Which agent a suite grades is a
 property of the run, not of the cases — the same file points at a laptop, at
@@ -177,8 +179,8 @@ result = await simple.evaluate(inputs, expected, name="president")
 assert result.passed, result.reason
 ```
 
-Both take `base_url` (no default), `username`, `password`, `timeout`, `tag` and
-`transport`; `JudgeEvaluator` adds `model`, `llm_client` and `prompt` (which
+Both take `base_url` (or `target=`), `username`, `password`, `timeout`, `tag`
+and `transport`; `JudgeEvaluator` adds `model`, `llm_client` and `prompt` (which
 must accept `{inputs}`, `{output}` and `{criterion}`). **`transport` is an
 `httpx` transport — that is what lets a test serve the requests with no network
 at all.**
@@ -187,8 +189,41 @@ at all.**
 refused connection, a rejected input, a judge that fell over — comes back as a
 failed result with the reason attached.
 
-`EvalResult` carries `name`, `passed`, `reason`, `inputs`, `output`.
-`bool(result)` is `passed`, so `if not result:` reads correctly.
+`EvalResult` carries `name`, `passed`, `reason`, `inputs`, `output`, and what
+the run measured: `duration_seconds`, `first_event_seconds` (time to the first
+streamed content), `model_calls`, `prompt_tokens`, `completion_tokens`, and
+`variant`. A measurement the target cannot see is `None` — an agent server
+reports only the duration. `bool(result)` is `passed`, so `if not result:`
+reads correctly.
+
+## Comparing variants in-process
+
+To compare two versions of a workflow — another model, other `llm_kwargs`,
+another prompt, another graph — no server is needed. Build one engine per
+version and grade them as named variants:
+
+```python
+from kavalai.eval import (
+    EngineTarget, compare_variants, format_comparison, load_suite, run_experiment,
+)
+
+results = await run_experiment(
+    load_suite("eval_cases.yaml"),
+    {"baseline": EngineTarget(engine_a), "candidate": EngineTarget(engine_b)},
+    repeat=3, tag="december",
+)
+print(format_comparison(compare_variants(results)))
+```
+
+`run_experiment` returns the results per variant; `compare_variants` gives per
+variant the pass count, median and p95 seconds, median seconds to the first
+streamed content and average model calls and tokens, and per case how many
+runs passed under each variant. Sessions are recorded under
+`eval:{tag}:{variant}:{case}`.
+
+Both evaluators take `target=` instead of `base_url`. A target is anything
+with `async run(inputs, external_id) -> TargetRun`, so an agent behind an API
+of its own is graded by writing one small class.
 
 The matcher engine is exported on its own, for asserting on a payload you
 already have — no server involved:
