@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 from sqlalchemy import Enum, MetaData
-from sqlalchemy import TEXT, Boolean, ForeignKey, DateTime, Integer, LargeBinary
+from sqlalchemy import TEXT, Boolean, ForeignKey, DateTime, Float, Integer, LargeBinary
 from sqlalchemy import select, Index, UniqueConstraint, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -247,6 +247,116 @@ class ProviderCredential(Base):
     )
 
     project: Mapped["Project"] = relationship(back_populates="provider_credentials")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ProjectAnalysisSettings(Base):
+    """How the backoffice analyses a project's conversations.
+
+    Off until an owner switches it on. ``model`` is a ``provider/model``
+    name, called with ``reasoning_effort``. A conversation is analysed once it
+    has been idle for ``idle_minutes``; a pass analyses at most
+    ``max_sessions_per_pass``, and a day at most ``daily_session_limit``
+    (``None``: no limit). ``instructions`` are added to the judge's prompt.
+    Sessions whose external id starts with ``exclude_external_id_prefix``
+    (evaluation runs, by default) are never analysed.
+    """
+
+    __tablename__ = "project_analysis_settings"
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    model: Mapped[str | None] = mapped_column(TEXT)
+    reasoning_effort: Mapped[str | None] = mapped_column(TEXT)
+    idle_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    max_sessions_per_pass: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=50
+    )
+    daily_session_limit: Mapped[int | None] = mapped_column(Integer)
+    instructions: Mapped[str | None] = mapped_column(TEXT)
+    exclude_external_id_prefix: Mapped[str | None] = mapped_column(
+        TEXT, default="eval:"
+    )
+    updated_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+
+class AnalysisState(Base):
+    """The analysis worker's lease and last outcome for a project.
+
+    A worker analyses a project only while it holds the lease
+    (``locked_until`` in the future, taken by a conditional update), so
+    several backoffice replicas never analyse the same project at once.
+    """
+
+    __tablename__ = "analysis_state"
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locked_by: Mapped[str | None] = mapped_column(TEXT)
+    last_pass_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_pass_sessions: Mapped[int | None] = mapped_column(Integer)
+    last_error: Mapped[str | None] = mapped_column(TEXT)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SessionAssessment(Base):
+    """What the judge model concluded about one conversation.
+
+    ``session_id`` points into the project's agent database, so it has no
+    foreign key; assessments of deleted sessions are removed by the worker.
+    ``analysed_until`` is the session's last activity when it was analysed —
+    a session active since is analysed again. ``issues`` is a list of
+    ``{kind, run_id, note}``. The tokens are those of the judge's call.
+    """
+
+    __tablename__ = "session_assessments"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "session_id", name="uq_session_assessments_project_session"
+        ),
+        Index(
+            "ix_session_assessments_project_created",
+            "project_id",
+            "session_created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[UUID | None] = mapped_column(uuid_column())
+    session_id: Mapped[UUID] = mapped_column(uuid_column(), nullable=False)
+    session_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sentiment: Mapped[str] = mapped_column(TEXT, nullable=False)
+    score: Mapped[float | None] = mapped_column(Float)
+    outcome: Mapped[str] = mapped_column(TEXT, nullable=False)
+    issues: Mapped[list | None] = mapped_column(json_column())
+    summary: Mapped[str | None] = mapped_column(TEXT)
+    model: Mapped[str] = mapped_column(TEXT, nullable=False)
+    reasoning_effort: Mapped[str | None] = mapped_column(TEXT)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysed_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
 
 
 async def is_member(db: AsyncSession, user_id: UUID, project_id: UUID) -> bool:

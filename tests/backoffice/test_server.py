@@ -1673,3 +1673,228 @@ async def test_removing_a_provider_is_logged(client, backoffice_db):
             await client.put(url, json={"api_key": "g"})
             removed = await client.delete(url)
     assert removed.json() == {"status": "removed"}
+
+
+def test_the_analysis_worker_is_on_unless_switched_off(monkeypatch):
+    from kavalai.backoffice.server import analysis_worker_enabled
+
+    name = "KAVALAI_BO_ANALYSIS_WORKER"
+    monkeypatch.delenv(name, raising=False)
+    assert analysis_worker_enabled() is True
+    monkeypatch.setenv(name, " false ")
+    assert analysis_worker_enabled() is False
+    monkeypatch.setenv(name, "no")
+    with pytest.raises(RuntimeError, match=f"{name} must be 'true' or 'false'"):
+        analysis_worker_enabled()
+
+
+async def test_the_lifespan_starts_and_stops_the_worker():
+    import asyncio
+
+    from kavalai.backoffice import server
+
+    started = asyncio.Event()
+
+    async def run_forever(self):
+        started.set()
+        await asyncio.Event().wait()
+
+    with (
+        patch.object(server, "ANALYSIS_WORKER", True),
+        patch.object(server.analysis.AnalysisWorker, "run_forever", run_forever),
+    ):
+        async with server.lifespan(server.app):
+            await asyncio.wait_for(started.wait(), 1)
+    with patch.object(server, "ANALYSIS_WORKER", False):
+        async with server.lifespan(server.app):
+            pass
+
+
+async def _analysed_project(backoffice_db, tmp_path):
+    """A SQLite project with feedback, whose rated conversation is analysed."""
+    from kavalai.agent_service import AgentService
+    from kavalai.backoffice import analysis
+    from kavalai.db import db_manager
+
+    project, agent, rated, quiet, run = await _sqlite_project_with_feedback(
+        backoffice_db, tmp_path
+    )
+    service = AgentService(db_manager.get_sqlite_sessionmaker(db_path=project.db_name))
+    await service.add_chat_message(agent.id, rated.id, "user", "Price?", run.id)
+    await service.add_chat_message(agent.id, rated.id, "assistant", "3 €", run.id)
+    backoffice_db.add(
+        db.SessionAssessment(
+            project_id=project.id,
+            agent_id=agent.id,
+            session_id=rated.id,
+            session_created_at=datetime.now(timezone.utc),
+            sentiment="negative",
+            score=-0.6,
+            outcome="unresolved",
+            issues=[{"kind": "wrong_answer", "run_id": str(run.id), "note": "n"}],
+            model="fake/judge",
+            prompt_version=analysis.PROMPT_VERSION,
+            analysed_until=datetime.now(timezone.utc),
+        )
+    )
+    await backoffice_db.commit()
+    return project, rated, quiet
+
+
+async def test_conversations_filter_and_carry_their_assessment(
+    client, backoffice_db, tmp_path
+):
+    project, rated, quiet = await _analysed_project(backoffice_db, tmp_path)
+    url = f"/agents/sessions/{project.id}"
+
+    async def listed(params):
+        response = await client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        return [s["session_id"] for s in response.json()["sessions"]]
+
+    with (
+        patch("kavalai.backoffice.server.assert_logged_in"),
+        patch(
+            "kavalai.backoffice.server.get_project_and_assert_access",
+            return_value=project,
+        ),
+    ):
+        everything = (await client.get(url)).json()["sessions"]
+        sentiments = {
+            s["session_id"]: (s["assessment"] or {}).get("sentiment")
+            for s in everything
+        }
+        assert sentiments[str(rated.id)] == "negative"
+        assert sentiments[str(quiet.id)] is None
+        assert await listed([("sentiment", "negative")]) == [str(rated.id)]
+        assert await listed([("sentiment", "positive")]) == []
+        assert await listed([("outcome", "unresolved"), ("issue", "wrong_answer")]) == [
+            str(rated.id)
+        ]
+        assert await listed([("analysed", "true")]) == [str(rated.id)]
+        unanalysed = await listed([("analysed", "false")])
+        assert str(quiet.id) in unanalysed and str(rated.id) not in unanalysed
+
+        conflicting = await client.get(
+            url, params=[("sentiment", "negative"), ("analysed", "false")]
+        )
+        assert conflicting.status_code == 400
+        with patch("kavalai.backoffice.analysis.MAX_FILTER_SESSIONS", 0):
+            too_many = await client.get(url, params=[("analysed", "true")])
+        assert too_many.status_code == 400
+        assert "narrow the dates" in too_many.json()["detail"]
+        assert (
+            await client.get(url, params=[("sentiment", "glum")])
+        ).status_code == 422
+
+        details = (await client.get(f"{url}/{rated.id}/details")).json()
+        assert details["assessment"]["outcome"] == "unresolved"
+        assert details["feedback"][0]["comment"] == "Wrong **price**"
+
+        summary = (await client.get(f"/projects/{project.id}/analysis/summary")).json()
+        assert summary["sentiments"] == {"negative": 1}
+        assert summary["agreement"] == {
+            "voted": 1,
+            "agreeing": 1,
+            "up": {},
+            "down": {"negative": 1},
+        }
+
+
+async def test_analysis_settings_are_read_by_members_and_saved_by_owners(
+    client, backoffice_db
+):
+    owner, project = await _member_of_new_project(backoffice_db, db.ProjectRole.owner)
+    viewer = db.User(id=uuid.uuid4(), email=f"{uuid.uuid4()}@test", name="v")
+    backoffice_db.add(viewer)
+    await backoffice_db.commit()
+    backoffice_db.add(
+        db.ProjectMembership(
+            user_id=viewer.id, project_id=project.id, role=db.ProjectRole.viewer
+        )
+    )
+    await backoffice_db.commit()
+    url = f"/projects/{project.id}/analysis"
+    body = {"enabled": True, "model": "openai/gpt-5-mini", "reasoning_effort": "low"}
+
+    login, session = _signed_in(viewer)
+    with login, session:
+        read = await client.get(url)
+        refused = await client.put(url, json=body)
+    login, session = _signed_in(owner)
+    with login, session:
+        saved = await client.put(url, json=body)
+        invalid = await client.put(url, json={"enabled": True})
+
+    assert read.status_code == 200
+    assert read.json()["settings"]["enabled"] is False
+    assert read.json()["choices"]["reasoning_efforts"] == [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+    ]
+    assert refused.status_code == 403
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["model"] == "openai/gpt-5-mini"
+    assert saved.json()["settings"]["updated_by"] == owner.email
+    assert invalid.status_code == 422
+
+
+async def test_an_owner_analyses_a_conversation_on_demand(
+    client, backoffice_db, tmp_path
+):
+    import json
+
+    from kavalai.backoffice import analysis
+    from kavalai.testing import ScriptedLlmClient, fake_providers
+
+    project, rated, quiet = await _analysed_project(backoffice_db, tmp_path)
+    reply = json.dumps(
+        {
+            "sentiment": "positive",
+            "score": 0.5,
+            "outcome": "resolved",
+            "issues": [],
+            "summary": "Fine.",
+        }
+    )
+    url = f"/projects/{project.id}/analysis/sessions"
+    patches = (
+        patch("kavalai.backoffice.server.assert_logged_in"),
+        patch("kavalai.backoffice.server.assert_is_admin_or_owner", AsyncMock()),
+        patch(
+            "kavalai.backoffice.server.get_project_and_assert_access",
+            return_value=project,
+        ),
+    )
+    with patches[0], patches[1], patches[2]:
+        unconfigured = await client.post(f"{url}/{rated.id}")
+        with fake_providers(llm=ScriptedLlmClient([reply, RuntimeError("quota")])):
+            await analysis.save_settings(
+                backoffice_db,
+                project.id,
+                analysis.AnalysisSettingsIn(model="fake/judge"),
+            )
+            analysed = await client.post(f"{url}/{rated.id}")
+            failed = await client.post(f"{url}/{rated.id}")
+            missing = await client.post(f"{url}/{uuid.uuid4()}")
+
+    assert unconfigured.status_code == 400
+    assert analysed.status_code == 200, analysed.text
+    assert analysed.json()["sentiment"] == "positive"
+    assert failed.status_code == 502
+    assert "quota" in failed.json()["detail"]
+    assert missing.status_code == 404
+
+
+async def test_analysis_endpoints_need_a_member(client, backoffice_db):
+    project_id = uuid.uuid4()
+    for method, path in (
+        ("get", f"/projects/{project_id}/analysis"),
+        ("put", f"/projects/{project_id}/analysis"),
+        ("get", f"/projects/{project_id}/analysis/summary"),
+        ("post", f"/projects/{project_id}/analysis/sessions/{uuid.uuid4()}"),
+    ):
+        response = await getattr(client, method)(path)
+        assert response.status_code in (401, 422), path

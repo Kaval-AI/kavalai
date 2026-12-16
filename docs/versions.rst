@@ -14,7 +14,7 @@ Unreleased
 
 The package is typed: it ships a ``py.typed`` marker, so a type checker reads
 its annotations. The backoffice gains password sign-in and no longer requires
-Google OAuth. Two backoffice migrations.
+Google OAuth. Three backoffice migrations.
 
 Added
 ^^^^^
@@ -28,6 +28,13 @@ Added
   ``AgentClient.send_feedback`` sends a report from Python. The chat
   widget's ``agentConnector`` gains ``sendFeedback``, which has the shape of
   ``onFeedback`` and posts to the server. See :doc:`guides/feedback`.
+* **Conversation analysis in the backoffice.** A project may have a model
+  of its choice assess each finished conversation — sentiment, outcome,
+  issues per turn and a summary — from its transcript and feedback. A worker
+  in the backoffice process does it (``KAVALAI_BO_ANALYSIS_WORKER``), one
+  lease per project, into the backoffice database's ``session_assessments``;
+  the agent database is only read. The conversation list filters by
+  sentiment, outcome and issue. See :doc:`guides/feedback`.
 * **Model-provider keys in the backoffice.** A project's owner may store an
   API key per provider, for the model calls the backoffice makes itself; a
   project without one uses the backoffice's environment. Keys are encrypted
@@ -196,7 +203,7 @@ Upgrading
   recreated, since ``SQLITE_SCHEMA_VERSION`` is now 7.
 * Run ``python -m kavalai.migrate_db backoffice`` (revision 0005 adds
   ``users.password_hash``; revision 0006 the ``provider_credentials``
-  table). Existing users keep signing in through Google until they are given
+  table; revision 0007 the analysis tables). Existing users keep signing in through Google until they are given
   a password. Set ``KAVALAI_BO_ENCRYPTION_KEY`` to store provider keys.
 * The OpenTelemetry export needs no migration and is off unless
   ``telemetry=`` or ``KAVALAI_AGENT_OTEL`` turns it on. An image built with

@@ -178,3 +178,54 @@ id:
 Within a process that holds the :class:`~kavalai.agent_service.AgentService`
 — a browser tab under Pyodide, for instance — feedback is recorded directly
 with :meth:`~kavalai.agent_service.AgentService.add_feedback`.
+
+Analysing conversations in the backoffice
+-----------------------------------------
+
+Most conversations receive no vote. To describe the others, the backoffice
+can have a model read each finished conversation — its transcript and the
+feedback reported about it — and record an **assessment**: the user's
+sentiment (``positive``, ``neutral``, ``negative`` or ``mixed``, with a score
+from -1 to 1), the outcome (``resolved``, ``partially_resolved``,
+``unresolved``, ``abandoned`` or ``unclear``), the issues it found — each a
+kind (``wrong_answer``, ``incomplete``, ``misunderstood``, ``refused``,
+``tone``, ``error``, ``frustration`` or ``other``), the run of the turn it
+concerns and a note — and a short summary. Feedback in the transcript
+outweighs what the model infers.
+
+The analysis runs in the backoffice rather than in the agent server, for
+three reasons: it takes no resources from the production service, its model
+calls are billed to the account the project chooses, and its settings change
+without a redeployment. The agent database is only read; assessments are
+stored in the backoffice's database (``session_assessments``), keyed by the
+session they describe.
+
+It is off until a project's owner switches it on, under **Sentiment
+analysis** on the **Settings** page, which names the model as
+``provider/model``, its reasoning effort, how long a conversation must be
+idle before it is analysed (30 minutes by default), how many conversations
+one pass analyses and, optionally, a daily limit and instructions added to
+the judge's prompt. Sessions of evaluation runs (``eval:``) are left out by
+default. The key comes from the project's stored keys under **Model
+providers**, or else from the backoffice's environment — see
+:doc:`../deploy/index`.
+
+A worker in the backoffice process looks for due conversations once a
+minute, latest activity first, within the last 30 days. A conversation
+active since its assessment is analysed again. Each pass first takes the
+project's lease in ``analysis_state``, so several backoffice replicas never
+analyse one project at once, and stops at the first failed model call — a
+wrong key fails every conversation alike — recording the error, which the
+Settings page shows. ``KAVALAI_BO_ANALYSIS_WORKER=false`` keeps a process
+from running the worker. Assessments of sessions deleted from the agent
+database are removed by the next pass.
+
+``GET /agents/sessions/{project}`` filters by ``sentiment``, ``outcome`` and
+``issue`` (each repeatable) and by ``analysed``, and every row carries its
+``assessment``. Since the assessments and the sessions are in two databases,
+the matching session ids are passed to the agent database's query; a filter
+matching more than 10,000 analysed conversations is refused with a request to
+narrow the dates. ``POST /projects/{project}/analysis/sessions/{session}``
+analyses one conversation at once, and
+``GET /projects/{project}/analysis/summary`` counts the assessments of a
+range and compares them with the votes of the same conversations.

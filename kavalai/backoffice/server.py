@@ -19,7 +19,7 @@ import base64
 import json
 import os
 import pickle
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
@@ -53,6 +53,7 @@ from kavalai.agent_service import (
     summarise_feedback,
 )
 from kavalai.backoffice import db
+from kavalai.backoffice import analysis
 from kavalai.backoffice import providers as provider_keys
 from kavalai.backoffice import sessions as agent_sessions
 from kavalai.backoffice.db import is_member, is_owner
@@ -80,7 +81,44 @@ from kavalai.feedback import FEEDBACK_MEDIA_TYPES, FeedbackPage, FeedbackSummary
 from kavalai.llm_clients.streamer import StreamContent, Streamer
 from kavalai.rag import CollectionRagService, PostgresRagService, SqliteRagService
 
-app = FastAPI()
+
+def analysis_worker_enabled() -> bool:
+    """Whether this process runs the analysis worker.
+
+    On unless ``KAVALAI_BO_ANALYSIS_WORKER`` says ``false``: a deployment
+    that runs several replicas may keep it to some of them, although the
+    project lease already keeps two from analysing one project at once.
+    """
+    setting = os.environ.get("KAVALAI_BO_ANALYSIS_WORKER", "")
+    value = setting.strip().lower()
+    if value in ("", "true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    raise RuntimeError(
+        f"KAVALAI_BO_ANALYSIS_WORKER must be 'true' or 'false', not {setting!r}."
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = None
+    if ANALYSIS_WORKER:
+        worker = analysis.AnalysisWorker(
+            db.AsyncBackofficeSession, project_sessionmaker, box=SECRET_BOX
+        )
+        task = asyncio.create_task(worker.run_forever())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(lifespan=lifespan)
+ANALYSIS_WORKER = analysis_worker_enabled()
 
 # Sessions recorded by evaluation runs; feedback figures leave them out unless
 # asked, since an evaluation is not a person's opinion.
@@ -839,6 +877,10 @@ async def agents_get_sessions(
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     feedback: list[FeedbackCondition] | None = Query(None),
+    sentiment: list[analysis.Sentiment] | None = Query(None),
+    outcome: list[analysis.Outcome] | None = Query(None),
+    issue: list[analysis.IssueKind] | None = Query(None),
+    analysed: bool | None = None,
     limit: int = 50,
     offset: int = 0,
 ):
@@ -849,13 +891,45 @@ async def agents_get_sessions(
     the click-through from a failing case to the conversation that produced it.
     ``feedback`` (repeatable) keeps the sessions whose feedback matches any of
     the conditions — ``up``, ``down``, ``any``, ``none``, ``comment``,
-    ``attachment``.
+    ``attachment``. ``sentiment``, ``outcome`` and ``issue`` keep the sessions
+    whose assessment matches, ``analysed`` those with (or without) one; the
+    assessments are in the backoffice database, so their session ids are
+    passed to the project's query, and a filter matching more than
+    ``analysis.MAX_FILTER_SESSIONS`` of them is refused. Each row carries its
+    ``assessment``, or ``None``.
     """
     assert_logged_in(request)
     project = await get_project_and_assert_access(request, project_id)
+    by_assessment = bool(sentiment or outcome or issue)
+    if by_assessment and analysed is False:
+        raise HTTPException(
+            status_code=400,
+            detail="A sentiment, outcome or issue filter selects analysed conversations.",
+        )
+
+    session_ids = exclude_session_ids = None
+    if by_assessment or analysed is not None:
+        async with get_backoffice_session() as bo:
+            try:
+                ids = await analysis.matching_session_ids(
+                    bo,
+                    project_id,
+                    sentiments=sentiment,
+                    outcomes=outcome,
+                    issues=issue,
+                    agent_id=agent_id,
+                    start=start_date,
+                    end=end_date,
+                )
+            except analysis.TooManySessions as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        if analysed is False:
+            exclude_session_ids = ids
+        else:
+            session_ids = ids
 
     async with get_project_session(project) as session:
-        return await agent_sessions.get_sessions_summary(
+        result = await agent_sessions.get_sessions_summary(
             session,
             agent_id=agent_id,
             search=search,
@@ -863,9 +937,22 @@ async def agents_get_sessions(
             start_date=start_date,
             end_date=end_date,
             feedback=feedback,
+            session_ids=session_ids,
+            exclude_session_ids=exclude_session_ids,
             limit=limit,
             offset=offset,
         )
+    async with get_backoffice_session() as bo:
+        assessments = await analysis.assessments_for(
+            bo, project_id, [row.session_id for row in result["sessions"]]
+        )
+    return {
+        "sessions": [
+            {**row.model_dump(), "assessment": assessments.get(row.session_id)}
+            for row in result["sessions"]
+        ],
+        "total_count": result["total_count"],
+    }
 
 
 @app.get("/agents/sessions/{project_id}/{session_id}/details")
@@ -874,12 +961,16 @@ async def agents_get_session_details(
     session_id: UUID,
     request: Request,
 ):
-    """Fetch all details (messages, runs, tasks) for a specific session."""
+    """Fetch all details (messages, runs, tasks, feedback) of a session, and
+    its assessment from the backoffice database (``None`` when not analysed)."""
     assert_logged_in(request)
     project = await get_project_and_assert_access(request, project_id)
 
     async with get_project_session(project) as session:
-        return await agent_sessions.get_session_details(session, session_id)
+        details = await agent_sessions.get_session_details(session, session_id)
+    async with get_backoffice_session() as bo:
+        assessments = await analysis.assessments_for(bo, project_id, [session_id])
+    return {**details.model_dump(), "assessment": assessments.get(session_id)}
 
 
 @app.get("/projects/{project_id}/feedback/summary", response_model=FeedbackSummary)
@@ -1444,6 +1535,97 @@ async def projects_remove_member(project_id: UUID, user_id: UUID, request: Reque
     service = ProjectService(db.AsyncBackofficeSession)
     await service.remove_member(project_id, user_id)
     return {"status": "removed"}
+
+
+@app.get("/projects/{project_id}/analysis", response_model=analysis.AnalysisOverview)
+async def project_analysis(project_id: UUID, request: Request):
+    """The analysis settings of a project, the worker's last pass and the last
+    30 days' usage. Any member may read them."""
+    assert_logged_in(request)
+    async with get_backoffice_session() as session:
+        await assert_is_member(session, request, project_id)
+        return await analysis.overview(
+            session, project_id, worker_enabled=ANALYSIS_WORKER
+        )
+
+
+@app.put("/projects/{project_id}/analysis", response_model=analysis.AnalysisOverview)
+async def project_save_analysis(
+    project_id: UUID, request: Request, settings: analysis.AnalysisSettingsIn
+):
+    """Save a project's analysis settings. Owners and administrators only."""
+    assert_logged_in(request)
+    user_info = request.session.get("user_info")
+    async with get_backoffice_session() as session:
+        await assert_is_admin_or_owner(session, request, project_id)
+        await analysis.save_settings(
+            session, project_id, settings, UUID(user_info["id"])
+        )
+        logger.info(
+            f"Analysis settings of project {project_id} changed by "
+            f"{user_info.get('email')} (enabled={settings.enabled}, "
+            f"model={settings.model})."
+        )
+        return await analysis.overview(
+            session, project_id, worker_enabled=ANALYSIS_WORKER
+        )
+
+
+@app.post(
+    "/projects/{project_id}/analysis/sessions/{session_id}",
+    response_model=analysis.SessionAssessmentOut,
+)
+async def project_analyse_session(project_id: UUID, session_id: UUID, request: Request):
+    """Analyse one conversation now, with the project's model, whether or not
+    the analysis is switched on. Owners and administrators only: the call is
+    billed to the project's key."""
+    assert_logged_in(request)
+    async with get_backoffice_session() as bo:
+        await assert_is_admin_or_owner(bo, request, project_id)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_backoffice_session() as bo:
+        settings = await analysis.load_settings(bo, project_id)
+        async with get_project_session(project) as project_db:
+            try:
+                return await analysis.analyse_session(
+                    bo, project_db, project_id, session_id, settings, box=SECRET_BOX
+                )
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except Exception as exc:
+                logger.warning(f"Analysis of session {session_id} failed: {exc}")
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"The model call failed: {exc}",
+                )
+
+
+@app.get(
+    "/projects/{project_id}/analysis/summary", response_model=analysis.AnalysisSummary
+)
+async def project_analysis_summary(
+    project_id: UUID,
+    request: Request,
+    agent_id: UUID | None = None,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+):
+    """The assessments of the conversations started in the range: sentiments,
+    outcomes, issues, and their agreement with people's votes."""
+    assert_logged_in(request)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_backoffice_session() as bo:
+        async with get_project_session(project) as project_db:
+            return await analysis.summarise(
+                bo,
+                project_db,
+                project_id,
+                agent_id=agent_id,
+                start=start_date,
+                end=end_date,
+            )
 
 
 @app.get("/projects/{project_id}/providers")

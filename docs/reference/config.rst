@@ -251,6 +251,11 @@ Backoffice
        encrypt, so stored keys stay readable while
        ``python -m kavalai.backoffice.secrets rotate`` re-encrypts them under
        the current key.
+   * - ``KAVALAI_BO_ANALYSIS_WORKER``
+     - Whether the process runs the worker that analyses conversations for
+       the projects that switch the analysis on. Default ``true``; a lease
+       per project keeps replicas from analysing one project twice. Any
+       value other than ``true`` or ``false`` stops the start-up.
    * - ``KAVALAI_BO_FRONTEND_URL``
      - Where a completed Google sign-in is redirected to. Required when the
        Google client is set, unused otherwise.
