@@ -26,8 +26,11 @@ from sqlalchemy import (
     ForeignKey,
     DateTime,
     Integer,
+    LargeBinary,
     Numeric,
+    SmallInteger,
     TypeDecorator,
+    UniqueConstraint,
     Uuid,
     create_engine,
     event,
@@ -205,7 +208,7 @@ def build_db_uri(
 # created with a different version are dropped and recreated on init.
 # 2: rag_index left the shared metadata (RAG backends self-provision).
 # 5: model_call_stats.session_id / run_id and the composite indexes.
-SQLITE_SCHEMA_VERSION = 6
+SQLITE_SCHEMA_VERSION = 7
 
 
 def _drop_all_sqlite_tables(connection) -> None:
@@ -762,6 +765,9 @@ class Session(Base):
     chat_messages: Mapped[list["ChatMessage"]] = relationship(
         back_populates="session", cascade="all, delete-orphan", passive_deletes=True
     )
+    feedback: Mapped[list["Feedback"]] = relationship(
+        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class Run(Base):
@@ -897,3 +903,90 @@ class ChatMessage(Base):
     agent: Mapped["Agent"] = relationship(back_populates="chat_messages")
     session: Mapped["Session"] = relationship(back_populates="chat_messages")
     run: Mapped["Run"] = relationship(back_populates="chat_messages")
+
+
+class Feedback(Base):
+    """What a person reported about an answer, or about a whole conversation.
+
+    Written by the agent server's ``POST /feedback`` through
+    :meth:`~kavalai.agent_service.AgentService.add_feedback`; see
+    :class:`kavalai.feedback.FeedbackIn` for the meaning of each field.
+    ``run_id`` is ``NULL`` for feedback on the conversation as a whole.
+    ``vote`` is ``1`` for up and ``-1`` for down, ``rating`` one to five.
+
+    ``client_key`` is the sender's key for one report: a report repeated
+    under it within the session updates this row rather than adding another,
+    so a vote changed from up to down is counted once, as down.
+
+    Feedback goes with its session, run or agent: comments and screenshots
+    are the conversation again, and are deleted with it.
+    """
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id", "client_key", name="uq_feedback_session_id_client_key"
+        ),
+        Index("ix_feedback_agent_id_created_at", "agent_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    agent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    run_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), index=True
+    )
+    client_key: Mapped[str | None] = mapped_column(TEXT)
+    vote: Mapped[int | None] = mapped_column(SmallInteger)
+    rating: Mapped[int | None] = mapped_column(SmallInteger)
+    comment: Mapped[str | None] = mapped_column(TEXT)
+    correction: Mapped[str | None] = mapped_column(TEXT)
+    tags: Mapped[list[str] | None] = mapped_column(json_column())
+    source: Mapped[str | None] = mapped_column(TEXT)
+    author: Mapped[str | None] = mapped_column(TEXT)
+    extra: Mapped[dict | None] = mapped_column("metadata", json_column())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    session: Mapped["Session"] = relationship(back_populates="feedback")
+    attachments: Mapped[list["FeedbackAttachment"]] = relationship(
+        back_populates="feedback",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="FeedbackAttachment.created_at",
+    )
+
+
+class FeedbackAttachment(Base):
+    """An image attached to a feedback, such as a screenshot.
+
+    ``media_type`` is one of :data:`kavalai.feedback.FEEDBACK_MEDIA_TYPES`,
+    checked against the bytes when the image was recorded, since the
+    backoffice serves ``data`` under it.
+    """
+
+    __tablename__ = "feedback_attachments"
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    feedback_id: Mapped[UUID] = mapped_column(
+        ForeignKey("feedback.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    media_type: Mapped[str] = mapped_column(TEXT, nullable=False)
+    name: Mapped[str | None] = mapped_column(TEXT)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    feedback: Mapped["Feedback"] = relationship(back_populates="attachments")

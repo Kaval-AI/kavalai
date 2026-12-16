@@ -26,6 +26,7 @@ from sqlalchemy import (
     cast,
     delete,
     desc,
+    false,
     func,
     null,
     or_,
@@ -33,15 +34,33 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.exc import IntegrityError
 from kavalai.db import (
     Agent,
     ChatMessage,
+    Feedback,
+    FeedbackAttachment,
     ModelCallStat,
     Run,
     Session,
     Task,
     json_array_length,
     json_typeof,
+)
+from kavalai.feedback import (
+    FeedbackAttachmentInfo,
+    FeedbackDay,
+    FeedbackError,
+    FeedbackIn,
+    FeedbackPage,
+    FeedbackRecord,
+    FeedbackSessionCounts,
+    FeedbackSettings,
+    FeedbackSummary,
+    FeedbackTargetNotFound,
+    decode_image,
+    vote_name,
+    vote_value,
 )
 from kavalai.resolvers import resolve_path, find_key_recursive
 from kavalai.utils import clean_text, to_plain
@@ -57,6 +76,9 @@ class SessionSummary(BaseModel):
     ``external_id`` is the caller-supplied key for the conversation. Evaluation
     runs record ``eval:{tag}:{case}``, so filtering on that prefix lands on
     exactly the conversation a failing case produced.
+
+    ``votes_up`` and ``votes_down`` count the session's feedback rows voting
+    each way, ``feedback_count`` all of its feedback rows.
     """
 
     session_id: UUID
@@ -69,6 +91,9 @@ class SessionSummary(BaseModel):
     first_message: str | None
     last_message: str | None
     errors_count: int
+    votes_up: int = 0
+    votes_down: int = 0
+    feedback_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -243,6 +268,9 @@ async def summarise_sessions(
     exclude_external_id_prefix: Optional[str] = None,
     start: Optional[datetime] = None,
     end: Optional[datetime] = None,
+    feedback: Optional[Sequence[str]] = None,
+    session_ids: Optional[Sequence[UUID]] = None,
+    exclude_session_ids: Optional[Sequence[UUID]] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SessionsResponse:
@@ -262,8 +290,28 @@ async def summarise_sessions(
             this — a host's preview conversations, for example.
         start: Sessions created at or after this time.
         end: Sessions created at or before this time.
+        feedback: Sessions whose feedback matches any of these: ``up`` (a vote
+            up), ``down`` (a vote down), ``any`` (any feedback), ``none`` (no
+            feedback), ``comment`` (a comment) and ``attachment`` (an
+            attachment). A conversation with votes both ways matches ``up``
+            and ``down``.
+        session_ids: Only these sessions — the ones another store selected,
+            such as the backoffice's sentiment analysis.
+        exclude_session_ids: Not these sessions.
+
+    ``None`` leaves a filter out; an empty ``feedback`` or ``session_ids``
+    lists nothing.
+
+    Raises:
+        ValueError: ``feedback`` names an unknown condition.
     """
     filters = []
+    if feedback is not None:
+        filters.append(_feedback_condition(feedback))
+    if session_ids is not None:
+        filters.append(Session.id.in_(list(session_ids)))
+    if exclude_session_ids:
+        filters.append(Session.id.not_in(list(exclude_session_ids)))
     if agent_ids is not None:
         filters.append(Session.agent_id.in_(list(agent_ids)))
     if start:
@@ -322,6 +370,20 @@ async def summarise_sessions(
         .group_by(Task.session_id)
         .subquery()
     )
+    feedback_count_sub = (
+        select(
+            Feedback.session_id,
+            func.count(Feedback.id).label("count"),
+            func.coalesce(func.sum(case((Feedback.vote > 0, 1), else_=0)), 0).label(
+                "up"
+            ),
+            func.coalesce(func.sum(case((Feedback.vote < 0, 1), else_=0)), 0).label(
+                "down"
+            ),
+        )
+        .group_by(Feedback.session_id)
+        .subquery()
+    )
 
     stmt = (
         select(
@@ -333,6 +395,9 @@ async def summarise_sessions(
             func.coalesce(tasks_count_sub.c.count, 0).label("tasks_count"),
             func.coalesce(messages_count_sub.c.count, 0).label("messages_count"),
             func.coalesce(errors_count_sub.c.count, 0).label("errors_count"),
+            func.coalesce(feedback_count_sub.c.count, 0).label("feedback_count"),
+            func.coalesce(feedback_count_sub.c.up, 0).label("votes_up"),
+            func.coalesce(feedback_count_sub.c.down, 0).label("votes_down"),
             Session.created_at,
             Session.updated_at,
         )
@@ -341,6 +406,7 @@ async def summarise_sessions(
         .outerjoin(tasks_count_sub, Session.id == tasks_count_sub.c.session_id)
         .outerjoin(messages_count_sub, Session.id == messages_count_sub.c.session_id)
         .outerjoin(errors_count_sub, Session.id == errors_count_sub.c.session_id)
+        .outerjoin(feedback_count_sub, Session.id == feedback_count_sub.c.session_id)
         .where(*filters)
         .order_by(desc(Session.updated_at), desc(Session.id))
         .limit(limit)
@@ -362,6 +428,9 @@ async def summarise_sessions(
             tasks_count=row.tasks_count,
             messages_count=row.messages_count,
             errors_count=row.errors_count,
+            feedback_count=int(row.feedback_count),
+            votes_up=int(row.votes_up),
+            votes_down=int(row.votes_down),
             first_message=first_messages.get(row.session_id),
             last_message=last_messages.get(row.session_id),
             created_at=row.created_at,
@@ -399,6 +468,406 @@ async def _boundary_messages(
     )
     stmt = select(ranked.c.session_id, ranked.c.content).where(ranked.c.rank == 1)
     return dict((await db_session.execute(stmt)).all())
+
+
+FEEDBACK_CONDITIONS = ("up", "down", "any", "none", "comment", "attachment")
+"""The values :func:`summarise_sessions` accepts in ``feedback``."""
+
+
+def _feedback_condition(conditions: Sequence[str]) -> Any:
+    """Sessions whose feedback matches any of ``conditions``."""
+    unknown = sorted(set(conditions) - set(FEEDBACK_CONDITIONS))
+    if unknown:
+        raise ValueError(
+            f"unknown feedback filter {', '.join(unknown)}; "
+            f"expected any of {', '.join(FEEDBACK_CONDITIONS)}"
+        )
+    with_feedback = {
+        "up": Feedback.vote > 0,
+        "down": Feedback.vote < 0,
+        "any": None,
+        "comment": Feedback.comment.is_not(None),
+        "attachment": Feedback.id.in_(select(FeedbackAttachment.feedback_id)),
+    }
+    clauses: list[Any] = []
+    for condition in dict.fromkeys(conditions):
+        if condition == "none":
+            clauses.append(Session.id.not_in(select(Feedback.session_id)))
+            continue
+        matching = select(Feedback.session_id)
+        where = with_feedback[condition]
+        if where is not None:
+            matching = matching.where(where)
+        clauses.append(Session.id.in_(matching))
+    return or_(*clauses) if clauses else false()
+
+
+def _feedback_filters(
+    agent_ids: Optional[Sequence[UUID]] = None,
+    *,
+    session_id: Optional[UUID] = None,
+    run_id: Optional[UUID] = None,
+    votes: Optional[Sequence[str]] = None,
+    rating: Optional[int] = None,
+    has_comment: Optional[bool] = None,
+    has_attachments: Optional[bool] = None,
+    tag: Optional[str] = None,
+    search: Optional[str] = None,
+    exclude_external_id_prefix: Optional[str] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> list[Any]:
+    """The conditions the feedback list and its summary share.
+
+    They apply to ``feedback`` joined with its ``sessions`` row; ``start`` and
+    ``end`` bound the time the feedback was first recorded.
+    """
+    filters: list[Any] = []
+    if agent_ids is not None:
+        filters.append(Feedback.agent_id.in_(list(agent_ids)))
+    if session_id:
+        filters.append(Feedback.session_id == session_id)
+    if run_id:
+        filters.append(Feedback.run_id == run_id)
+    if votes is not None:
+        values = [vote_value(vote) for vote in votes]
+        filters.append(Feedback.vote.in_(values))
+    if rating is not None:
+        filters.append(Feedback.rating == rating)
+    if has_comment is not None:
+        filters.append(
+            Feedback.comment.is_not(None) if has_comment else Feedback.comment.is_(None)
+        )
+    if has_attachments is not None:
+        with_attachments = Feedback.id.in_(select(FeedbackAttachment.feedback_id))
+        filters.append(with_attachments if has_attachments else ~with_attachments)
+    if tag:
+        pattern = _like_pattern(f'"{tag}"')
+        filters.append(cast(Feedback.tags, Text).ilike(pattern, escape="\\"))
+    if search:
+        pattern = _like_pattern(search)
+        filters.append(
+            or_(
+                Feedback.comment.ilike(pattern, escape="\\"),
+                Feedback.correction.ilike(pattern, escape="\\"),
+            )
+        )
+    if exclude_external_id_prefix:
+        filters.append(_not_prefixed(exclude_external_id_prefix))
+    if start:
+        filters.append(Feedback.created_at >= start)
+    if end:
+        filters.append(Feedback.created_at <= end)
+    return filters
+
+
+def _not_prefixed(prefix: str) -> Any:
+    """Sessions without a key, or with one that does not start with ``prefix``."""
+    return or_(
+        Session.external_id.is_(None),
+        ~Session.external_id.startswith(prefix, autoescape=True),
+    )
+
+
+async def list_feedback(
+    db_session: AsyncSession,
+    agent_ids: Optional[Sequence[UUID]] = None,
+    *,
+    session_id: Optional[UUID] = None,
+    run_id: Optional[UUID] = None,
+    votes: Optional[Sequence[str]] = None,
+    rating: Optional[int] = None,
+    has_comment: Optional[bool] = None,
+    has_attachments: Optional[bool] = None,
+    tag: Optional[str] = None,
+    search: Optional[str] = None,
+    exclude_external_id_prefix: Optional[str] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> FeedbackPage:
+    """Recorded feedback, newest first, on a session the caller holds.
+
+    Args:
+        agent_ids: Feedback on these agents only; ``None`` means every agent
+            and an empty list nothing.
+        votes: ``up`` and/or ``down``; feedback with a vote in the list.
+        rating: Feedback giving exactly this many stars.
+        has_comment: With (``True``) or without (``False``) a comment.
+        has_attachments: With or without attachments.
+        tag: Feedback carrying this tag, case-insensitively.
+        search: A case-insensitive substring of the comment or correction.
+        exclude_external_id_prefix: Leave out the feedback on sessions whose
+            key starts with this — ``eval:`` keeps evaluation runs out.
+        start: Feedback first recorded at or after this time.
+        end: Feedback first recorded at or before this time.
+
+    The attachments are listed without their bytes; read one with
+    :func:`get_feedback_attachment`.
+    """
+    filters = _feedback_filters(
+        agent_ids,
+        session_id=session_id,
+        run_id=run_id,
+        votes=votes,
+        rating=rating,
+        has_comment=has_comment,
+        has_attachments=has_attachments,
+        tag=tag,
+        search=search,
+        exclude_external_id_prefix=exclude_external_id_prefix,
+        start=start,
+        end=end,
+    )
+    joined = select(Feedback.id).join(Session, Feedback.session_id == Session.id)
+    total = (
+        await db_session.execute(
+            select(func.count()).select_from(joined.where(*filters).subquery())
+        )
+    ).scalar() or 0
+    stmt = (
+        select(Feedback, Agent.name, Session.external_id)
+        .join(Session, Feedback.session_id == Session.id)
+        .join(Agent, Feedback.agent_id == Agent.id)
+        .where(*filters)
+        .order_by(desc(Feedback.created_at), desc(Feedback.id))
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = (await db_session.execute(stmt)).all()
+    attachments = await _attachment_infos(db_session, [row[0].id for row in rows])
+    items = [
+        _feedback_record(row[0], row[1], row[2], attachments.get(row[0].id, []))
+        for row in rows
+    ]
+    return FeedbackPage(items=items, total_count=int(total))
+
+
+async def _attachment_infos(
+    db_session: AsyncSession, feedback_ids: list[UUID]
+) -> dict[UUID, list[FeedbackAttachmentInfo]]:
+    """The attachments of these feedback rows, without their bytes."""
+    if not feedback_ids:
+        return {}
+    stmt = (
+        select(
+            FeedbackAttachment.feedback_id,
+            FeedbackAttachment.id,
+            FeedbackAttachment.media_type,
+            FeedbackAttachment.name,
+            FeedbackAttachment.size_bytes,
+        )
+        .where(FeedbackAttachment.feedback_id.in_(feedback_ids))
+        .order_by(FeedbackAttachment.created_at, FeedbackAttachment.id)
+    )
+    infos: dict[UUID, list[FeedbackAttachmentInfo]] = {}
+    for feedback_id, *info in (await db_session.execute(stmt)).all():
+        infos.setdefault(feedback_id, []).append(
+            FeedbackAttachmentInfo(
+                id=info[0], media_type=info[1], name=info[2], size_bytes=info[3]
+            )
+        )
+    return infos
+
+
+def _feedback_record(
+    row: Feedback,
+    agent_name: Optional[str],
+    external_id: Optional[str],
+    attachments: list[FeedbackAttachmentInfo],
+) -> FeedbackRecord:
+    return FeedbackRecord(
+        id=row.id,
+        agent_id=row.agent_id,
+        agent_name=agent_name,
+        session_id=row.session_id,
+        run_id=row.run_id,
+        external_id=external_id,
+        vote=vote_name(row.vote),
+        rating=row.rating,
+        comment=row.comment,
+        correction=row.correction,
+        tags=list(row.tags or []),
+        source=row.source,
+        author=row.author,
+        metadata=row.extra,
+        attachments=attachments,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+async def get_feedback_attachment(
+    db_session: AsyncSession, attachment_id: UUID
+) -> Optional[FeedbackAttachment]:
+    """One attachment with its bytes, or ``None``."""
+    stmt = select(FeedbackAttachment).where(FeedbackAttachment.id == attachment_id)
+    return (await db_session.execute(stmt)).scalars().first()
+
+
+async def summarise_feedback(
+    db_session: AsyncSession,
+    agent_ids: Optional[Sequence[UUID]] = None,
+    *,
+    exclude_external_id_prefix: Optional[str] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> FeedbackSummary:
+    """Feedback added up over a period, on a session the caller holds.
+
+    The filters mean what they mean in :func:`list_feedback`. The
+    conversation counts take ``total`` from the sessions *created* in the
+    period and the verdicts from the votes *recorded* in it.
+    """
+    filters = _feedback_filters(
+        agent_ids,
+        exclude_external_id_prefix=exclude_external_id_prefix,
+        start=start,
+        end=end,
+    )
+    is_up = case((Feedback.vote > 0, 1), else_=0)
+    is_down = case((Feedback.vote < 0, 1), else_=0)
+
+    def scoped(stmt: Any) -> Any:
+        return stmt.join(Session, Feedback.session_id == Session.id).where(*filters)
+
+    totals = (
+        await db_session.execute(
+            scoped(
+                select(
+                    func.coalesce(func.sum(is_up), 0),
+                    func.coalesce(func.sum(is_down), 0),
+                    func.count(Feedback.rating),
+                    func.avg(Feedback.rating),
+                    func.count(Feedback.comment),
+                ).select_from(Feedback)
+            )
+        )
+    ).one()
+    rating_rows = (
+        await db_session.execute(
+            scoped(
+                select(Feedback.rating, func.count(Feedback.id))
+                .select_from(Feedback)
+                .where(Feedback.rating.is_not(None))
+                .group_by(Feedback.rating)
+            )
+        )
+    ).all()
+    attachments = (
+        await db_session.execute(
+            scoped(
+                select(func.count(FeedbackAttachment.id))
+                .select_from(FeedbackAttachment)
+                .join(Feedback, FeedbackAttachment.feedback_id == Feedback.id)
+            )
+        )
+    ).scalar() or 0
+    day = func.date(Feedback.created_at)
+    day_rows = (
+        await db_session.execute(
+            scoped(
+                select(day, func.sum(is_up), func.sum(is_down))
+                .select_from(Feedback)
+                .where(Feedback.vote.is_not(None))
+                .group_by(day)
+                .order_by(day)
+            )
+        )
+    ).all()
+    per_session = scoped(
+        select(
+            Feedback.session_id,
+            func.sum(is_up).label("up"),
+            func.sum(is_down).label("down"),
+        )
+        .select_from(Feedback)
+        .where(Feedback.vote.is_not(None))
+        .group_by(Feedback.session_id)
+    ).subquery()
+    verdicts = (
+        await db_session.execute(
+            select(
+                func.count(),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            ((per_session.c.up > 0) & (per_session.c.down == 0), 1),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            ((per_session.c.down > 0) & (per_session.c.up == 0), 1),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+            ).select_from(per_session)
+        )
+    ).one()
+    session_filters: list[Any] = []
+    if agent_ids is not None:
+        session_filters.append(Session.agent_id.in_(list(agent_ids)))
+    if exclude_external_id_prefix:
+        session_filters.append(_not_prefixed(exclude_external_id_prefix))
+    if start:
+        session_filters.append(Session.created_at >= start)
+    if end:
+        session_filters.append(Session.created_at <= end)
+    total_sessions = (
+        await db_session.execute(select(func.count(Session.id)).where(*session_filters))
+    ).scalar() or 0
+
+    rating_counts = [0] * 5
+    for stars, count in rating_rows:
+        if 1 <= int(stars) <= 5:
+            rating_counts[int(stars) - 1] = int(count)
+    rated, positive, negative = (int(value) for value in verdicts)
+    up, down, ratings, average, comments = totals
+    return FeedbackSummary(
+        votes_up=int(up),
+        votes_down=int(down),
+        ratings=int(ratings),
+        rating_average=float(average) if average is not None else None,
+        rating_counts=rating_counts,
+        comments=int(comments),
+        attachments=int(attachments),
+        sessions=FeedbackSessionCounts(
+            total=int(total_sessions),
+            rated=rated,
+            positive=positive,
+            negative=negative,
+            mixed=rated - positive - negative,
+        ),
+        by_day=[
+            FeedbackDay(date=str(row[0])[:10], up=int(row[1]), down=int(row[2]))
+            for row in day_rows
+        ],
+    )
+
+
+def _apply_report(row: Feedback, report: FeedbackIn) -> None:
+    """Copy the values a report carries onto its row; the rest stay."""
+    updates = {
+        "run_id": report.run_id,
+        "vote": vote_value(report.vote),
+        "rating": report.rating,
+        "comment": report.comment,
+        "correction": report.correction,
+        "tags": report.tags,
+        "source": report.source,
+        "author": report.author,
+        "extra": report.metadata,
+    }
+    for field, value in updates.items():
+        if value is not None:
+            setattr(row, field, value)
 
 
 def _update_agent(
@@ -940,6 +1409,9 @@ class AgentService:
         exclude_external_id_prefix: Optional[str] = None,
         start: Optional[datetime] = None,
         end: Optional[datetime] = None,
+        feedback: Optional[Sequence[str]] = None,
+        session_ids: Optional[Sequence[UUID]] = None,
+        exclude_session_ids: Optional[Sequence[UUID]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> SessionsResponse:
@@ -958,9 +1430,152 @@ class AgentService:
                 exclude_external_id_prefix=exclude_external_id_prefix,
                 start=start,
                 end=end,
+                feedback=feedback,
+                session_ids=session_ids,
+                exclude_session_ids=exclude_session_ids,
                 limit=limit,
                 offset=offset,
             )
+
+    async def add_feedback(
+        self,
+        report: FeedbackIn,
+        *,
+        agent_name: Optional[str] = None,
+        settings: Optional[FeedbackSettings] = None,
+    ) -> UUID:
+        """Record one feedback report and return the id of its row.
+
+        The report names a run or a session; a run implies its session, and
+        a session given beside it must be that one. A report repeated under
+        the same ``client_key`` within a session updates the row it created —
+        see :class:`~kavalai.feedback.FeedbackIn`.
+
+        Args:
+            report: The report as the application sent it.
+            agent_name: Refuse a run or session of another agent. An agent
+                server passes its workflow's name, so a database shared by
+                several agents cannot be written across them.
+            settings: Whether attachments are accepted, and how many and how
+                large; :class:`~kavalai.feedback.FeedbackSettings` by default,
+                which accepts none.
+
+        Raises:
+            FeedbackTargetNotFound: The run or session does not exist, or
+                belongs to another agent.
+            FeedbackError: An attachment is refused.
+        """
+        settings = settings or FeedbackSettings()
+        if report.attachments and not settings.attachments:
+            raise FeedbackError("attachments are not accepted here")
+        images = [
+            (*decode_image(item.data_url, settings.max_attachment_bytes), item.name)
+            for item in report.attachments
+        ]
+        for attempt in range(2):
+            async with self.session_maker() as session:
+                agent_id, session_id = await self._feedback_target(
+                    session, report, agent_name
+                )
+                row = await self._feedback_row(session, session_id, report.client_key)
+                if row is None:
+                    row = Feedback(
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        client_key=report.client_key,
+                    )
+                    session.add(row)
+                    existing_attachments = 0
+                else:
+                    existing_attachments = (
+                        await session.execute(
+                            select(func.count(FeedbackAttachment.id)).where(
+                                FeedbackAttachment.feedback_id == row.id
+                            )
+                        )
+                    ).scalar() or 0
+                if existing_attachments + len(images) > settings.max_attachments:
+                    raise FeedbackError(
+                        f"a feedback holds at most {settings.max_attachments} attachments"
+                    )
+                _apply_report(row, report)
+                try:
+                    await session.flush()
+                    feedback_id = row.id
+                    for media_type, data, name in images:
+                        session.add(
+                            FeedbackAttachment(
+                                feedback_id=feedback_id,
+                                media_type=media_type,
+                                name=name,
+                                size_bytes=len(data),
+                                data=data,
+                            )
+                        )
+                    await session.commit()
+                except IntegrityError:
+                    # Two reports under one new key arrived together and the
+                    # other created the row first: update that one instead.
+                    await session.rollback()
+                    if attempt or report.client_key is None:
+                        raise
+                    continue
+                return feedback_id
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    @staticmethod
+    async def _feedback_target(
+        session: AsyncSession, report: FeedbackIn, agent_name: Optional[str]
+    ) -> tuple[UUID, UUID]:
+        """The agent and session the report is about."""
+        if report.run_id is not None:
+            stmt = (
+                select(Session.agent_id, Session.id, Agent.name)
+                .select_from(Run)
+                .join(Session, Run.session_id == Session.id)
+                .join(Agent, Session.agent_id == Agent.id)
+                .where(Run.id == report.run_id)
+            )
+        else:
+            stmt = (
+                select(Session.agent_id, Session.id, Agent.name)
+                .join(Agent, Session.agent_id == Agent.id)
+                .where(Session.id == report.session_id)
+            )
+        found = (await session.execute(stmt)).first()
+        if (
+            found is None
+            or (report.session_id is not None and found[1] != report.session_id)
+            or (agent_name is not None and found[2] != agent_name)
+        ):
+            target = "run" if report.run_id is not None else "session"
+            raise FeedbackTargetNotFound(f"no such {target}")
+        return found[0], found[1]
+
+    @staticmethod
+    async def _feedback_row(
+        session: AsyncSession, session_id: UUID, client_key: Optional[str]
+    ) -> Optional[Feedback]:
+        if client_key is None:
+            return None
+        stmt = select(Feedback).where(
+            Feedback.session_id == session_id, Feedback.client_key == client_key
+        )
+        return (await session.execute(stmt)).scalars().first()
+
+    async def list_feedback(
+        self, agent_ids: Optional[Sequence[UUID]] = None, **filters: Any
+    ) -> FeedbackPage:
+        """Recorded feedback, newest first; see :func:`list_feedback`."""
+        async with self.session_maker() as session:
+            return await list_feedback(session, agent_ids, **filters)
+
+    async def summarise_feedback(
+        self, agent_ids: Optional[Sequence[UUID]] = None, **filters: Any
+    ) -> FeedbackSummary:
+        """Feedback added up; see :func:`summarise_feedback`."""
+        async with self.session_maker() as session:
+            return await summarise_feedback(session, agent_ids, **filters)
 
     async def purge_sessions(
         self,
@@ -972,10 +1587,11 @@ class AgentService:
 
         Deletes in batches of ``batch_size``, one transaction each, and yields
         each batch's session ids once it is committed, so a caller can delete
-        rows of its own keyed by session in step. A session's runs, tasks and
-        chat messages go with it through the foreign keys. Its model calls
-        stay, with their request and response payloads cleared: the token
-        counts are a cost record, the payloads are the conversation again.
+        rows of its own keyed by session in step. A session's runs, tasks,
+        chat messages and feedback go with it through the foreign keys. Its
+        model calls stay, with their request and response payloads cleared:
+        the token counts are a cost record, the payloads are the conversation
+        again.
 
         Args:
             before: Sessions whose ``updated_at`` (last run) is earlier.
@@ -1008,25 +1624,30 @@ class AgentService:
         )
 
     async def delete_history_for_session(self, session_id: UUID) -> None:
-        """Delete a session's chat messages and tasks.
+        """Delete a session's chat messages, tasks and feedback.
 
         Its model calls keep their token counts and lose their payloads, as in
-        :meth:`purge_sessions`.
+        :meth:`purge_sessions`. Feedback goes because its comments and
+        screenshots are the conversation again.
         """
         async with self.session_maker() as session:
             await session.execute(
                 delete(ChatMessage).where(ChatMessage.session_id == session_id)
+            )
+            await session.execute(
+                delete(Feedback).where(Feedback.session_id == session_id)
             )
             await session.execute(delete(Task).where(Task.session_id == session_id))
             await self._clear_model_call_payloads(session, [session_id])
             await session.commit()
 
     async def delete_history_for_agent(self, agent_id: UUID) -> None:
-        """Delete all history (chat, tasks, stats) belonging to an agent."""
+        """Delete all history (chat, tasks, feedback, stats) of an agent."""
         async with self.session_maker() as session:
             await session.execute(
                 delete(ChatMessage).where(ChatMessage.agent_id == agent_id)
             )
+            await session.execute(delete(Feedback).where(Feedback.agent_id == agent_id))
             await session.execute(delete(Task).where(Task.agent_id == agent_id))
             await session.execute(
                 delete(ModelCallStat).where(ModelCallStat.agent_id == agent_id)

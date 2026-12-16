@@ -1,17 +1,26 @@
+import base64
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, update
 
-from kavalai.agent_service import AgentService, _orm_stat
+from kavalai.agent_service import AgentService, _orm_stat, get_feedback_attachment
 from kavalai.db import (
     ChatMessage,
     DatabaseManager,
+    Feedback,
+    FeedbackAttachment,
     ModelCallStat,
     Run,
     Session,
     Task,
+)
+from kavalai.feedback import (
+    FeedbackError,
+    FeedbackIn,
+    FeedbackSettings,
+    FeedbackTargetNotFound,
 )
 from kavalai.llm_clients.base_client import ModelCallStat as PydModelCallStat
 
@@ -925,3 +934,380 @@ async def test_a_call_without_payloads_stores_sql_null(session_maker):
         )
         == 1
     )
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
+WITH_ATTACHMENTS = FeedbackSettings(attachments=True, max_attachments=2)
+
+
+async def _rated_run(service, agent_name):
+    agent, session, run = await service.initialize_workflow_run(agent_name=agent_name)
+    return agent, session, run
+
+
+@pytest.mark.asyncio
+class TestFeedback:
+    async def test_a_vote_on_a_run_is_recorded_on_its_session(self, session_maker):
+        service = AgentService(session_maker)
+        agent, session, run = await _rated_run(service, f"fb-{uuid4()}")
+
+        feedback_id = await service.add_feedback(FeedbackIn(run_id=run.id, vote="up"))
+
+        async with session_maker() as db:
+            row = (
+                await db.execute(select(Feedback).where(Feedback.id == feedback_id))
+            ).scalar_one()
+        assert (row.agent_id, row.session_id, row.run_id) == (
+            agent.id,
+            session.id,
+            run.id,
+        )
+        assert row.vote == 1
+
+    async def test_a_conversation_can_be_rated_without_a_run(self, session_maker):
+        service = AgentService(session_maker)
+        agent, session, _ = await _rated_run(service, f"fb-{uuid4()}")
+
+        await service.add_feedback(
+            FeedbackIn(session_id=session.id, rating=4, comment="**Good** overall")
+        )
+
+        page = await service.list_feedback([agent.id])
+        assert page.total_count == 1
+        record = page.items[0]
+        assert record.run_id is None
+        assert (record.rating, record.comment) == (4, "**Good** overall")
+        assert record.agent_name == agent.name
+
+    async def test_unknown_or_foreign_targets_are_refused(self, session_maker):
+        service = AgentService(session_maker)
+        _, session, run = await _rated_run(service, f"fb-{uuid4()}")
+        _, other_session, _ = await _rated_run(service, f"fb-{uuid4()}")
+
+        with pytest.raises(FeedbackTargetNotFound, match="no such run"):
+            await service.add_feedback(FeedbackIn(run_id=uuid4(), vote="up"))
+        with pytest.raises(FeedbackTargetNotFound, match="no such session"):
+            await service.add_feedback(FeedbackIn(session_id=uuid4(), vote="up"))
+        # A run must belong to the session sent beside it.
+        with pytest.raises(FeedbackTargetNotFound):
+            await service.add_feedback(
+                FeedbackIn(run_id=run.id, session_id=other_session.id, vote="up")
+            )
+        # An agent server refuses another agent's runs.
+        with pytest.raises(FeedbackTargetNotFound):
+            await service.add_feedback(
+                FeedbackIn(run_id=run.id, vote="up"), agent_name="someone-else"
+            )
+
+    async def test_a_repeated_key_updates_one_row(self, session_maker):
+        service = AgentService(session_maker)
+        agent, session, run = await _rated_run(service, f"fb-{uuid4()}")
+
+        first = await service.add_feedback(
+            FeedbackIn(run_id=run.id, client_key="answer-1", vote="up", tags=["fast"])
+        )
+        second = await service.add_feedback(
+            FeedbackIn(run_id=run.id, client_key="answer-1", vote="down")
+        )
+        third = await service.add_feedback(
+            FeedbackIn(run_id=run.id, client_key="answer-1", comment="Wrong price")
+        )
+
+        assert first == second == third
+        page = await service.list_feedback([agent.id])
+        assert page.total_count == 1
+        record = page.items[0]
+        # The vote was replaced, the comment added, the tags kept.
+        assert (record.vote, record.comment, record.tags) == (
+            "down",
+            "Wrong price",
+            ["fast"],
+        )
+
+    async def test_reports_without_a_key_are_never_merged(self, session_maker):
+        service = AgentService(session_maker)
+        agent, _, run = await _rated_run(service, f"fb-{uuid4()}")
+
+        await service.add_feedback(FeedbackIn(run_id=run.id, vote="up"))
+        await service.add_feedback(FeedbackIn(run_id=run.id, vote="up"))
+
+        assert (await service.list_feedback([agent.id])).total_count == 2
+
+    async def test_attachments_need_permission(self, session_maker):
+        service = AgentService(session_maker)
+        _, _, run = await _rated_run(service, f"fb-{uuid4()}")
+        report = FeedbackIn(run_id=run.id, attachments=[{"data_url": PNG_URL}])
+
+        with pytest.raises(FeedbackError, match="not accepted"):
+            await service.add_feedback(report)
+
+    async def test_attachments_are_stored_and_counted_per_key(self, session_maker):
+        service = AgentService(session_maker)
+        agent, _, run = await _rated_run(service, f"fb-{uuid4()}")
+
+        await service.add_feedback(
+            FeedbackIn(
+                run_id=run.id,
+                client_key="shot",
+                comment="See the screenshot",
+                attachments=[{"data_url": PNG_URL, "name": "screen.png"}],
+            ),
+            settings=WITH_ATTACHMENTS,
+        )
+        await service.add_feedback(
+            FeedbackIn(
+                run_id=run.id, client_key="shot", attachments=[{"data_url": PNG_URL}]
+            ),
+            settings=WITH_ATTACHMENTS,
+        )
+        with pytest.raises(FeedbackError, match="at most 2 attachments"):
+            await service.add_feedback(
+                FeedbackIn(
+                    run_id=run.id,
+                    client_key="shot",
+                    attachments=[{"data_url": PNG_URL}],
+                ),
+                settings=WITH_ATTACHMENTS,
+            )
+
+        record = (await service.list_feedback([agent.id])).items[0]
+        assert [(a.media_type, a.name, a.size_bytes) for a in record.attachments] == [
+            ("image/png", "screen.png", len(PNG)),
+            ("image/png", None, len(PNG)),
+        ]
+        async with session_maker() as db:
+            stored = await get_feedback_attachment(db, record.attachments[0].id)
+            assert stored.data == PNG
+            assert await get_feedback_attachment(db, uuid4()) is None
+
+    async def test_list_filters(self, session_maker):
+        service = AgentService(session_maker)
+        agent, session, run = await _rated_run(service, f"fb-{uuid4()}")
+        _, eval_session, eval_run = await service.initialize_workflow_run(
+            agent_name=agent.name, external_id="eval:demo:greets"
+        )
+        await service.add_feedback(
+            FeedbackIn(run_id=run.id, vote="up", rating=5, tags=["Fast"])
+        )
+        await service.add_feedback(
+            FeedbackIn(
+                run_id=run.id,
+                vote="down",
+                comment="Quoted 100% off",
+                attachments=[{"data_url": PNG_URL}],
+            ),
+            settings=WITH_ATTACHMENTS,
+        )
+        await service.add_feedback(FeedbackIn(run_id=eval_run.id, vote="down"))
+
+        async def count(**filters):
+            return (await service.list_feedback([agent.id], **filters)).total_count
+
+        assert await count() == 3
+        assert await count(votes=["up"]) == 1
+        assert await count(votes=["up", "down"]) == 3
+        assert await count(rating=5) == 1
+        assert await count(has_comment=True) == 1
+        assert await count(has_comment=False) == 2
+        assert await count(has_attachments=True) == 1
+        assert await count(has_attachments=False) == 2
+        assert await count(tag="fast") == 1
+        assert await count(tag="fas") == 0
+        assert await count(search="100%") == 1
+        assert await count(search="1_0") == 0
+        assert await count(exclude_external_id_prefix="eval:") == 2
+        assert await count(session_id=eval_session.id) == 1
+        assert await count(run_id=run.id) == 2
+        future = datetime.now(timezone.utc) + timedelta(days=1)
+        assert await count(start=future) == 0
+        assert await count(end=future) == 3
+        assert (await service.list_feedback([])).total_count == 0
+        page = await service.list_feedback([agent.id], limit=1, offset=1)
+        assert (len(page.items), page.total_count) == (1, 3)
+        newest = (await service.list_feedback([agent.id], limit=1)).items[0]
+        assert newest.external_id == "eval:demo:greets"
+
+    async def test_summary(self, session_maker):
+        service = AgentService(session_maker)
+        agent, positive, positive_run = await _rated_run(service, f"fb-{uuid4()}")
+        _, negative, negative_run = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        _, mixed, mixed_run = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        await service.initialize_workflow_run(agent_name=agent.name)  # unrated
+        _, _, eval_run = await service.initialize_workflow_run(
+            agent_name=agent.name, external_id="eval:x"
+        )
+        for run_id, vote, rating in [
+            (positive_run.id, "up", 5),
+            (positive_run.id, "up", 4),
+            (negative_run.id, "down", 1),
+            (mixed_run.id, "up", None),
+            (mixed_run.id, "down", None),
+            (eval_run.id, "down", None),
+        ]:
+            await service.add_feedback(
+                FeedbackIn(run_id=run_id, vote=vote, rating=rating)
+            )
+        await service.add_feedback(
+            FeedbackIn(session_id=negative.id, comment="Never answered")
+        )
+
+        summary = await service.summarise_feedback(
+            [agent.id], exclude_external_id_prefix="eval:"
+        )
+
+        assert (summary.votes_up, summary.votes_down) == (3, 2)
+        assert summary.ratings == 3
+        assert summary.rating_average == pytest.approx(10 / 3)
+        assert summary.rating_counts == [1, 0, 0, 1, 1]
+        assert summary.comments == 1
+        assert summary.attachments == 0
+        assert summary.sessions.model_dump() == {
+            "total": 4,
+            "rated": 3,
+            "positive": 1,
+            "negative": 1,
+            "mixed": 1,
+        }
+        assert len(summary.by_day) == 1
+        assert (summary.by_day[0].up, summary.by_day[0].down) == (3, 2)
+        assert summary.by_day[0].date == datetime.now(timezone.utc).date().isoformat()
+
+        everything = await service.summarise_feedback([agent.id])
+        assert everything.votes_down == 3
+        assert everything.sessions.total == 5
+
+        nothing = await service.summarise_feedback(
+            [agent.id], start=datetime.now(timezone.utc) + timedelta(days=1)
+        )
+        assert nothing.rating_average is None
+        assert nothing.by_day == []
+        assert nothing.sessions.total == 0
+        early = await service.summarise_feedback(
+            [agent.id], end=datetime(2000, 1, 1, tzinfo=timezone.utc)
+        )
+        assert early.votes_up == 0
+
+    async def test_sessions_carry_feedback_counts_and_filters(self, session_maker):
+        service = AgentService(session_maker)
+        agent, up_session, up_run = await _rated_run(service, f"fb-{uuid4()}")
+        _, down_session, down_run = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        _, quiet_session, _ = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        _, both_session, both_run = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        await service.add_feedback(FeedbackIn(run_id=up_run.id, vote="up"))
+        await service.add_feedback(
+            FeedbackIn(
+                run_id=down_run.id,
+                vote="down",
+                comment="No",
+                attachments=[{"data_url": PNG_URL}],
+            ),
+            settings=WITH_ATTACHMENTS,
+        )
+        await service.add_feedback(FeedbackIn(run_id=both_run.id, vote="up"))
+        await service.add_feedback(FeedbackIn(run_id=both_run.id, vote="down"))
+
+        async def ids(**filters):
+            listed = await service.list_sessions([agent.id], **filters)
+            return {summary.session_id for summary in listed["sessions"]}
+
+        listed = await service.list_sessions([agent.id])
+        counts = {
+            s.session_id: (s.votes_up, s.votes_down, s.feedback_count)
+            for s in listed["sessions"]
+        }
+        assert counts == {
+            up_session.id: (1, 0, 1),
+            down_session.id: (0, 1, 1),
+            quiet_session.id: (0, 0, 0),
+            both_session.id: (1, 1, 2),
+        }
+        assert await ids(feedback=["up"]) == {up_session.id, both_session.id}
+        assert await ids(feedback=["down"]) == {down_session.id, both_session.id}
+        assert await ids(feedback=["none"]) == {quiet_session.id}
+        assert await ids(feedback=["any"]) == {
+            up_session.id,
+            down_session.id,
+            both_session.id,
+        }
+        assert await ids(feedback=["comment"]) == {down_session.id}
+        assert await ids(feedback=["attachment"]) == {down_session.id}
+        assert await ids(feedback=["up", "none"]) == {
+            up_session.id,
+            both_session.id,
+            quiet_session.id,
+        }
+        assert await ids(feedback=[]) == set()
+        assert await ids(session_ids=[quiet_session.id, uuid4()]) == {quiet_session.id}
+        assert await ids(session_ids=[]) == set()
+        assert await ids(exclude_session_ids=[quiet_session.id]) == {
+            up_session.id,
+            down_session.id,
+            both_session.id,
+        }
+        with pytest.raises(ValueError, match="unknown feedback filter sideways"):
+            await ids(feedback=["sideways"])
+
+    async def test_feedback_goes_with_its_conversation(self, session_maker):
+        service = AgentService(session_maker)
+        agent, session, run = await _rated_run(service, f"fb-{uuid4()}")
+        _, other, other_run = await service.initialize_workflow_run(
+            agent_name=agent.name
+        )
+        feedback_id = await service.add_feedback(
+            FeedbackIn(run_id=run.id, vote="up", attachments=[{"data_url": PNG_URL}]),
+            settings=WITH_ATTACHMENTS,
+        )
+        await service.add_feedback(FeedbackIn(run_id=other_run.id, vote="down"))
+
+        await service.delete_history_for_session(session.id)
+        assert (
+            await _count(session_maker, Feedback, Feedback.session_id == session.id)
+            == 0
+        )
+        assert (
+            await _count(
+                session_maker,
+                FeedbackAttachment,
+                FeedbackAttachment.feedback_id == feedback_id,
+            )
+            == 0
+        )
+        assert (
+            await _count(session_maker, Feedback, Feedback.session_id == other.id) == 1
+        )
+
+        far_future = datetime.now(timezone.utc) + timedelta(days=1)
+        async for _ in service.purge_sessions(far_future, [agent.id]):
+            pass
+        assert await _count(session_maker, Feedback, Feedback.agent_id == agent.id) == 0
+
+    async def test_attachments_go_with_their_feedback(self, session_maker):
+        service = AgentService(session_maker)
+        agent, _, run = await _rated_run(service, f"fb-{uuid4()}")
+        feedback_id = await service.add_feedback(
+            FeedbackIn(run_id=run.id, vote="up", attachments=[{"data_url": PNG_URL}]),
+            settings=WITH_ATTACHMENTS,
+        )
+
+        await service.delete_history_for_agent(agent.id)
+
+        assert await _count(session_maker, Feedback, Feedback.agent_id == agent.id) == 0
+        assert (
+            await _count(
+                session_maker,
+                FeedbackAttachment,
+                FeedbackAttachment.feedback_id == feedback_id,
+            )
+            == 0
+        )
