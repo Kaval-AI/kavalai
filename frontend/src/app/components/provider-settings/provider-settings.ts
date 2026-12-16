@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 import { DatePipe } from '@angular/common';
-import { Component, OnChanges, SimpleChanges, booleanAttribute, inject, input, signal } from '@angular/core';
+import { Component, OnChanges, SimpleChanges, booleanAttribute, inject, input, signal, computed } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Observable } from 'rxjs';
 import { errorMessage } from '../../core/http-error';
@@ -46,9 +46,17 @@ export function keyStatus(provider: ProviderStatus): KeyStatus {
   return { text: 'Not set', tone: 'muted' };
 }
 
+/** Whether a provider can be used: a key from either source, or a setting stored or set by the environment. */
+export function configured(provider: ProviderStatus): boolean {
+  return provider.has_key || provider.options.some((o) => o.value !== null || o.from_environment);
+}
+
 /**
- * The Settings page's Model providers card: per provider, where its key
- * comes from and its settings, with a form to store a key or change them.
+ * The Settings page's Model providers card: the providers that are
+ * configured — a key stored for the project or held by the backoffice's
+ * environment — each a line saying where its key comes from. **Edit** opens
+ * a provider's form, one at a time, and **Add** opens it for a provider that
+ * is not configured yet.
  *
  * A stored key is write-only: the input is always empty and typing replaces
  * the key. An address the key is sent to (`admin_only`) is changed by
@@ -84,6 +92,15 @@ export class ProviderSettingsCard implements OnChanges {
   /** What the server said when it refused a provider's change. */
   readonly errors = signal<Record<string, string>>({});
 
+  /** The provider whose form is open. */
+  readonly editing = signal<string | null>(null);
+  /** The provider chosen in the Add select. */
+  adding = '';
+
+  /** The configured providers, and the one being added. */
+  readonly shown = computed(() => this.providers().filter((p) => configured(p) || p.provider === this.editing()));
+  readonly addable = computed(() => this.providers().filter((p) => !configured(p) && p.provider !== this.editing()));
+
   readonly keyStatus = keyStatus;
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -96,7 +113,6 @@ export class ProviderSettingsCard implements OnChanges {
     this.service.list(this.projectId()).subscribe({
       next: (overview) => {
         this.loading.set(false);
-        this.drafts = {};
         this.show(overview.encryption_configured, overview.providers);
       },
       error: (err) => {
@@ -106,20 +122,29 @@ export class ProviderSettingsCard implements OnChanges {
     });
   }
 
-  /**
-   * Show the providers and fill their forms from what is stored; with
-   * `only`, refill that provider's form alone, so what is typed into the
-   * others survives saving one.
-   */
-  private show(encryption: boolean, providers: ProviderStatus[], only?: string): void {
+  /** Show the providers and empty their forms back to what is stored. */
+  private show(encryption: boolean, providers: ProviderStatus[]): void {
     this.encryption.set(encryption);
     this.providers.set(providers);
-    const drafts = { ...this.drafts };
-    for (const p of providers) {
-      if (only && only !== p.provider && drafts[p.provider]) continue;
-      drafts[p.provider] = { key: '', options: Object.fromEntries(p.options.map((o) => [o.name, o.value ?? ''])) };
-    }
-    this.drafts = drafts;
+    this.drafts = Object.fromEntries(
+      providers.map((p) => [p.provider, { key: '', options: Object.fromEntries(p.options.map((o) => [o.name, o.value ?? ''])) }])
+    );
+  }
+
+  edit(provider: string): void {
+    this.editing.set(provider);
+    this.confirming.set(null);
+  }
+
+  /** Open the form of the provider chosen in the Add select. */
+  add(): void {
+    this.edit(this.adding);
+    this.adding = '';
+  }
+
+  close(): void {
+    this.editing.set(null);
+    this.confirming.set(null);
   }
 
   /** Whether the user may change this setting. */
@@ -187,10 +212,10 @@ export class ProviderSettingsCard implements OnChanges {
     request.subscribe({
       next: () => {
         this.busy.set(null);
-        this.confirming.set(null);
+        this.close();
         this.toast.success(done);
         this.service.list(this.projectId()).subscribe({
-          next: (overview) => this.show(overview.encryption_configured, overview.providers, name),
+          next: (overview) => this.show(overview.encryption_configured, overview.providers),
           error: (err) => this.loadError.set(errorMessage(err, 'The providers could not be loaded.')),
         });
       },

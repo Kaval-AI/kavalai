@@ -271,9 +271,13 @@ do so on a project nobody opened for it.
 
 **Model providers** holds the keys and settings the backoffice uses for the
 project's own model calls — the sentiment analysis below; an agent server
-reads its keys from its own environment. Each provider states where its key
-comes from — **Stored in the backoffice**, **From the environment** with the
-variable named, or **Not set** — and who changed it last. A stored key is
+reads its keys from its own environment. The card lists only the providers
+that are configured — those with a key stored for the project or present in
+the backoffice's environment — one line each, stating where the key comes
+from (**Stored in the backoffice**, or **From the environment** with the
+variable named) and who changed it last. **Edit** opens a provider's form,
+one at a time, and **Add a provider** beneath the list opens it for a
+provider not yet configured. A stored key is
 write-only, for the reason the database password is: every member receives
 the list, and a key shown to a viewer could be spent outside the backoffice.
 The key field is therefore always empty, and typing a key replaces the stored
@@ -408,8 +412,9 @@ by contrast, filters on the time a session was created.
 
 The **Feedback** column counts the thumbs-up and thumbs-down votes a
 conversation received, or the reports without a vote, and shows a dash for a
-conversation nobody rated. **More filters** at the end of the toolbar opens a
-panel of further conditions, grouped by subject. Its **Feedback** group lists
+conversation nobody rated. **More filters** at the end of the toolbar shows a
+panel of further conditions beneath it, one column per list, and hides it
+again. Its **Feedback** group lists
 **Thumbs up**, **Thumbs down**, **Any feedback**, **No feedback**, **With
 comment** and **With screenshot**; a conversation is listed when it matches any
 checked condition, and the list follows each change at once, as it follows the

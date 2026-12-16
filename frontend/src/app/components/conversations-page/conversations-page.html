@@ -49,137 +49,123 @@
         data-testid="filter-search"
       />
     </ui-field>
-    <div class="more-filters" (focusout)="closeOnFocusOut($event)" (keydown.escape)="closeMore(true)">
-      <button
-        #moreButton
-        type="button"
-        uiButton
-        class="filter-apply"
-        aria-haspopup="dialog"
-        aria-controls="more-filters-panel"
-        [attr.aria-expanded]="moreOpen()"
-        [attr.aria-label]="extraCount() ? 'More filters, ' + extraCount() + ' active' : null"
-        (click)="toggleMore()"
-        data-testid="more-filters"
-      >
-        <i class="fa-solid fa-sliders" aria-hidden="true"></i> More filters
-        @if (extraCount() > 0) {
-          <ui-badge tone="primary" aria-hidden="true" data-testid="more-filters-count">{{ extraCount() }}</ui-badge>
-        }
-      </button>
-      @if (moreOpen()) {
-        <ui-menu
-          id="more-filters-panel"
-          role="dialog"
-          aria-label="More filters"
-          tabindex="-1"
-          class="filter-panel"
-          data-testid="more-filters-panel"
-        >
-          <div class="filter-groups">
-            <fieldset class="filter-group" data-testid="feedback-filters">
-              <legend>Feedback</legend>
-              @for (option of feedbackOptions; track option.value) {
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    [checked]="feedback().includes(option.value)"
-                    (change)="toggle('feedback', option.value, $any($event.target).checked)"
-                    [attr.data-testid]="'feedback-' + option.value"
-                  />
-                  <i [class]="option.icon" aria-hidden="true"></i>
-                  {{ option.label }}
-                </label>
-              }
-            </fieldset>
-            <fieldset class="filter-group sentiment-group" data-testid="sentiment-filters">
-              <legend>Sentiment</legend>
-              <div class="sub-groups">
-                <div>
-                  <fieldset class="sub-group">
-                    <legend>Sentiment</legend>
-                    @for (option of sentimentOptions; track option.value) {
-                      <label class="check">
-                        <input
-                          type="checkbox"
-                          [checked]="sentiment().includes(option.value)"
-                          (change)="toggle('sentiment', option.value, $any($event.target).checked)"
-                          [attr.data-testid]="'sentiment-' + option.value"
-                        />
-                        <i [class]="option.icon" aria-hidden="true"></i>
-                        {{ option.label }}
-                      </label>
-                    }
-                  </fieldset>
-                  <fieldset class="sub-group">
-                    <legend>Analysed</legend>
-                    @for (option of analysedOptions; track option.testid) {
-                      <label class="check">
-                        <input
-                          type="radio"
-                          name="analysed"
-                          [checked]="analysed() === option.value"
-                          (change)="setAnalysed(option.value)"
-                          [attr.data-testid]="option.testid"
-                        />
-                        {{ option.label }}
-                      </label>
-                    }
-                  </fieldset>
-                </div>
-                <fieldset class="sub-group">
-                  <legend>Outcome</legend>
-                  @for (option of outcomeOptions; track option.value) {
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        [checked]="outcome().includes(option.value)"
-                        (change)="toggle('outcome', option.value, $any($event.target).checked)"
-                        [attr.data-testid]="'outcome-' + option.value"
-                      />
-                      <i [class]="option.icon" aria-hidden="true"></i>
-                      {{ option.label }}
-                    </label>
-                  }
-                </fieldset>
-                <fieldset class="sub-group">
-                  <legend>Issue</legend>
-                  @for (option of issueOptions; track option.value) {
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        [checked]="issue().includes(option.value)"
-                        (change)="toggle('issue', option.value, $any($event.target).checked)"
-                        [attr.data-testid]="'issue-' + option.value"
-                      />
-                      <i [class]="option.icon" aria-hidden="true"></i>
-                      {{ option.label }}
-                    </label>
-                  }
-                </fieldset>
-              </div>
-            </fieldset>
-          </div>
-          <div class="filter-panel-actions">
-            <span class="form-hint">Any checked condition of a list matches; every list must match.</span>
-            <button
-              type="button"
-              uiButton="ghost"
-              size="sm"
-              (click)="clearMore()"
-              [disabled]="extraCount() === 0"
-              data-testid="clear-more-filters"
-            >
-              Clear
-            </button>
-          </div>
-        </ui-menu>
+    <button
+      type="button"
+      uiButton
+      class="filter-apply"
+      aria-controls="more-filters-panel"
+      [attr.aria-expanded]="moreOpen()"
+      [attr.aria-label]="extraCount() ? 'More filters, ' + extraCount() + ' active' : null"
+      (click)="toggleMore()"
+      data-testid="more-filters"
+    >
+      <i class="fa-solid fa-sliders" aria-hidden="true"></i> More filters
+      @if (extraCount() > 0) {
+        <ui-badge tone="primary" aria-hidden="true" data-testid="more-filters-count">{{ extraCount() }}</ui-badge>
       }
-    </div>
+      <i class="fa-solid" [class.fa-chevron-up]="moreOpen()" [class.fa-chevron-down]="!moreOpen()" aria-hidden="true"></i>
+    </button>
     <button type="button" uiButton class="filter-apply" (click)="load()" [disabled]="loading()" data-testid="apply">
       <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search
     </button>
   </ui-toolbar>
+
+  @if (moreOpen()) {
+    <section id="more-filters-panel" class="filter-panel" aria-label="More filters" data-testid="more-filters-panel">
+      <div class="filter-groups">
+      <fieldset class="filter-group" data-testid="feedback-filters">
+        <legend>Feedback</legend>
+        @for (option of feedbackOptions; track option.value) {
+          <label class="check">
+            <input
+              type="checkbox"
+              [checked]="feedback().includes(option.value)"
+              (change)="toggle('feedback', option.value, $any($event.target).checked)"
+              [attr.data-testid]="'feedback-' + option.value"
+            />
+            <i [class]="option.icon" aria-hidden="true"></i>
+            {{ option.label }}
+          </label>
+        }
+      </fieldset>
+        <div class="sentiment-groups" role="group" aria-label="Sentiment analysis" data-testid="sentiment-filters">
+          <fieldset class="filter-group">
+            <legend>Sentiment</legend>
+            @for (option of sentimentOptions; track option.value) {
+              <label class="check">
+                <input
+                  type="checkbox"
+                  [checked]="sentiment().includes(option.value)"
+                  (change)="toggle('sentiment', option.value, $any($event.target).checked)"
+                  [attr.data-testid]="'sentiment-' + option.value"
+                />
+                <i [class]="option.icon" aria-hidden="true"></i>
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+          <fieldset class="filter-group">
+            <legend>Outcome</legend>
+            @for (option of outcomeOptions; track option.value) {
+              <label class="check">
+                <input
+                  type="checkbox"
+                  [checked]="outcome().includes(option.value)"
+                  (change)="toggle('outcome', option.value, $any($event.target).checked)"
+                  [attr.data-testid]="'outcome-' + option.value"
+                />
+                <i [class]="option.icon" aria-hidden="true"></i>
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+          <fieldset class="filter-group">
+            <legend>Issue</legend>
+            @for (option of issueOptions; track option.value) {
+              <label class="check">
+                <input
+                  type="checkbox"
+                  [checked]="issue().includes(option.value)"
+                  (change)="toggle('issue', option.value, $any($event.target).checked)"
+                  [attr.data-testid]="'issue-' + option.value"
+                />
+                <i [class]="option.icon" aria-hidden="true"></i>
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+              <fieldset class="filter-group">
+            <legend>Analysed</legend>
+            @for (option of analysedOptions; track option.testid) {
+              <label class="check">
+                <input
+                  type="radio"
+                  name="analysed"
+                  [checked]="analysed() === option.value"
+                  (change)="setAnalysed(option.value)"
+                  [attr.data-testid]="option.testid"
+                />
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+        </div>
+      </div>
+      <div class="filter-panel-actions">
+        <span class="form-hint">Any checked condition of a list matches; every list must match.</span>
+        <button
+          type="button"
+          uiButton="ghost"
+          size="sm"
+          (click)="clearMore()"
+          [disabled]="extraCount() === 0"
+          data-testid="clear-more-filters"
+        >
+          Clear
+        </button>
+      </div>
+    </section>
+  }
 
   @if (chips().length > 0) {
     <ul class="active-filters" aria-label="Active filters" data-testid="active-filters">

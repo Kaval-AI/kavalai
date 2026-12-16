@@ -816,14 +816,15 @@ describe('ProjectEditPage', () => {
   describe('Model providers and sentiment analysis', () => {
     it('lets an owner change both', async () => {
       await render('owner');
-      expect(query('provider-save')).not.toBeNull();
+      expect(query('provider-edit')).not.toBeNull();
       expect(query('analysis-save')).not.toBeNull();
     });
 
     it('lets an administrator change both, even as a viewer of the project', async () => {
       await render('admin', { projects: [makeProject({ role: 'viewer' })] });
       expect(query('viewer-note')).not.toBeNull();
-      expect(query('provider-save')).not.toBeNull();
+      query<HTMLButtonElement>('provider-edit')!.click();
+      await settle(fixture);
       expect(query<HTMLInputElement>('provider-option-base_url')!.disabled).toBeFalse();
       expect(query('analysis-save')).not.toBeNull();
     });
@@ -831,7 +832,7 @@ describe('ProjectEditPage', () => {
     it('shows a viewer the status only', async () => {
       await render('viewer');
       expect(query('providers-card')).not.toBeNull();
-      expect(query('provider-save')).toBeNull();
+      expect(query('provider-edit')).toBeNull();
       expect(query('analysis-card')).not.toBeNull();
       expect(query('analysis-save')).toBeNull();
     });

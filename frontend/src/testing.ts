@@ -317,7 +317,10 @@ export function makeProviderStatus(overrides: Partial<ProviderStatus> = {}): Pro
   };
 }
 
-/** OpenAI (from the environment), Scaleway (stored) and Ollama (no key), with encryption configured. */
+/**
+ * OpenAI (from the environment), Scaleway (stored), Ollama (no key, host from
+ * the environment) and Gemini (not configured), with encryption configured.
+ */
 export function makeProvidersOverview(overrides: Partial<ProvidersOverview> = {}): ProvidersOverview {
   return {
     encryption_configured: true,
@@ -343,6 +346,14 @@ export function makeProvidersOverview(overrides: Partial<ProvidersOverview> = {}
         key_source: null,
         key_env: null,
         options: [{ name: 'host', label: 'Host', value: null, from_environment: true, admin_only: true }],
+      }),
+      makeProviderStatus({
+        provider: 'gemini',
+        label: 'Google Gemini',
+        has_key: false,
+        key_source: null,
+        key_env: 'GEMINI_API_KEY',
+        options: [],
       }),
     ],
     ...overrides,

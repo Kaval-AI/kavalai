@@ -13,7 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { Component, DestroyRef, ElementRef, OnInit, WritableSignal, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, OnInit, WritableSignal, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -35,7 +35,6 @@ import {
   UiEmptyState,
   UiField,
   UiLoading,
-  UiMenu,
   UiPageHeader,
   UiSpinner,
   UiTable,
@@ -155,11 +154,11 @@ export interface FilterChip {
  * narrow the list on the server; a row opens its conversation.
  *
  * The toolbar holds the everyday filters, each applied as it changes (the
- * text ones on Enter or Search). **More filters** opens a panel of further
- * groups — Feedback and Sentiment — whose checked conditions are OR-combined
- * within a list and AND-combined across lists, and are shown as removable
- * chips under the toolbar. A group is a `fieldset` of its own in the panel's
- * grid, so another group sits beside it without changing the rest.
+ * text ones on Enter or Search). **More filters** shows a panel of further
+ * conditions beneath the toolbar — Feedback, and the lists of the sentiment
+ * analysis — whose checked conditions are OR-combined within a list and
+ * AND-combined across lists, and are shown as removable chips. Each list is
+ * a `fieldset`, a column of the panel.
  *
  * The conditions are kept in the address, comma-separated:
  * `?feedback=up,none` (any of `up`, `down`, `any`, `none`, `comment`,
@@ -188,7 +187,6 @@ export interface FilterChip {
     UiEmptyState,
     UiField,
     UiLoading,
-    UiMenu,
     UiPageHeader,
     UiSpinner,
     UiTable,
@@ -268,7 +266,6 @@ export class ConversationsPage implements OnInit {
   });
   /** How many conditions the "More filters" panel holds, shown on its button. */
   readonly extraCount = computed(() => this.chips().length);
-  private readonly moreButton = viewChild<ElementRef<HTMLButtonElement>>('moreButton');
 
   constructor() {
     const window = defaultWindow();
@@ -383,19 +380,6 @@ export class ConversationsPage implements OnInit {
 
   toggleMore(): void {
     this.moreOpen.update((open) => !open);
-  }
-
-  /** Close the panel; after Escape, focus returns to its button. */
-  closeMore(refocus = false): void {
-    if (!this.moreOpen()) return;
-    this.moreOpen.set(false);
-    if (refocus) this.moreButton()?.nativeElement.focus();
-  }
-
-  /** Close the panel when focus leaves the element that holds it and its button. */
-  closeOnFocusOut(event: FocusEvent): void {
-    const container = event.currentTarget as HTMLElement;
-    if (!container.contains(event.relatedTarget as Node | null)) this.closeMore();
   }
 
   /**

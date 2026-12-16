@@ -20,7 +20,7 @@ import { ProvidersOverview } from '../../models/provider';
 import { ProviderService } from '../../services/provider-service';
 import { ToastService } from '../../services/toast-service';
 import { makeProviderStatus, makeProvidersOverview, settle } from '../../../testing';
-import { ProviderSettingsCard, keyStatus } from './provider-settings';
+import { ProviderSettingsCard, configured, keyStatus } from './provider-settings';
 
 function refusal(detail: string): HttpErrorResponse {
   return new HttpErrorResponse({ status: 400, error: { detail } });
@@ -54,6 +54,12 @@ describe('ProviderSettingsCard', () => {
   async function click(root: ParentNode, testId: string): Promise<void> {
     query<HTMLButtonElement>(testId, root)!.click();
     await settle(fixture);
+  }
+
+  /** Open a listed provider's form. */
+  async function edit(name: string): Promise<HTMLElement> {
+    await click(provider(name), 'provider-edit');
+    return provider(name);
   }
 
   async function render(
@@ -111,126 +117,184 @@ describe('ProviderSettingsCard', () => {
   describe('for an owner', () => {
     beforeEach(async () => render());
 
-    it('shows each provider, where its key comes from and who changed it', () => {
+    it('lists only the configured providers, each a line with where its key comes from', () => {
+      expect(Array.from(el.querySelectorAll('.provider h3')).map((h) => h.textContent)).toEqual([
+        'OpenAI',
+        'Scaleway',
+        'Ollama',
+      ]);
       expect(text('key-status', provider('openai'))).toBe('From the environment (OPENAI_API_KEY)');
       expect(text('key-status', provider('scaleway'))).toBe('Stored in the backoffice');
       expect(text('key-status', provider('ollama'))).toBe('No key needed');
       expect(text('provider-changed', provider('scaleway'))).toContain('by ada@example.com');
       expect(query('provider-changed', provider('openai'))).toBeNull();
-      expect(query('provider-key', provider('ollama'))).toBeNull();
+      expect(query('provider-key')).toBeNull();
       expect(query('no-encryption')).toBeNull();
     });
 
-    it('never shows a stored key, and says typing replaces it', () => {
-      const key = query<HTMLInputElement>('provider-key', provider('scaleway'))!;
+    it('opens one form at a time, and Cancel closes it', async () => {
+      await edit('scaleway');
+      expect(query('provider-key', provider('scaleway'))).not.toBeNull();
+      expect(query('provider-edit', provider('scaleway'))).toBeNull();
+      await edit('openai');
+      expect(query('provider-key', provider('scaleway'))).toBeNull();
+      await click(provider('openai'), 'provider-close');
+      expect(query('provider-key')).toBeNull();
+    });
+
+    it('adds a provider that is not configured yet', async () => {
+      service.save.and.returnValue(of({ status: 'stored' }));
+      const select = query<HTMLSelectElement>('provider-add-select')!;
+      expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['Add a provider…', 'Google Gemini']);
+      expect(query<HTMLButtonElement>('provider-add')!.disabled).toBeTrue();
+      expect(query('provider-gemini')).toBeNull();
+
+      select.value = 'gemini';
+      select.dispatchEvent(new Event('change'));
+      await settle(fixture);
+      await click(el, 'provider-add');
+      expect(text('key-status', provider('gemini'))).toBe('Not set');
+      expect(query('provider-add-select')).toBeNull();
+
+      await type(provider('gemini'), 'provider-key', 'g-key');
+      await click(provider('gemini'), 'provider-save');
+      expect(service.save).toHaveBeenCalledOnceWith('p1', 'gemini', { api_key: 'g-key' });
+    });
+
+    it('never shows a stored key, and says typing replaces it', async () => {
+      const key = query<HTMLInputElement>('provider-key', await edit('scaleway'))!;
       expect(key.type).toBe('password');
       expect(key.value).toBe('');
       expect(key.placeholder).toBe('Stored — type to replace');
-      expect(query<HTMLInputElement>('provider-key', provider('openai'))!.placeholder).toBe('Type the key to store it');
+      expect(query<HTMLInputElement>('provider-key', await edit('openai'))!.placeholder).toBe('Type the key to store it');
     });
 
-    it('leaves the addresses to administrators, and says why', () => {
-      const baseUrl = query<HTMLInputElement>('provider-option-base_url', provider('openai'))!;
-      expect(baseUrl.disabled).toBeTrue();
-      expect(provider('openai').textContent).toContain('Only an administrator can change it');
-      expect(query<HTMLInputElement>('provider-option-project_id', provider('scaleway'))!.disabled).toBeFalse();
-      expect(query<HTMLInputElement>('provider-option-project_id', provider('scaleway'))!.value).toBe('proj-42');
-      expect(query<HTMLInputElement>('provider-option-host', provider('ollama'))!.placeholder).toBe('Set by the environment');
+    it('leaves the addresses to administrators, and says why', async () => {
+      const openai = await edit('openai');
+      expect(query<HTMLInputElement>('provider-option-base_url', openai)!.disabled).toBeTrue();
+      expect(openai.textContent).toContain('Only an administrator can change it');
+      const scaleway = await edit('scaleway');
+      expect(query<HTMLInputElement>('provider-option-project_id', scaleway)!.disabled).toBeFalse();
+      expect(query<HTMLInputElement>('provider-option-project_id', scaleway)!.value).toBe('proj-42');
+      expect(query<HTMLInputElement>('provider-option-host', await edit('ollama'))!.placeholder).toBe('Set by the environment');
     });
 
-    it('saves nothing until something is typed', () => {
-      expect(query<HTMLButtonElement>('provider-save', provider('openai'))!.disabled).toBeTrue();
+    it('saves nothing until something is typed', async () => {
+      expect(query<HTMLButtonElement>('provider-save', await edit('openai'))!.disabled).toBeTrue();
       fixture.componentInstance.save(fixture.componentInstance.providers()[0]);
       expect(service.save).not.toHaveBeenCalled();
     });
 
-    it('stores a typed key, keeps what is typed elsewhere, and reloads the status', async () => {
+    it('stores a typed key, closes the form and reloads the status', async () => {
       service.save.and.returnValue(of({ status: 'stored' }));
-      await type(provider('scaleway'), 'provider-option-project_id', 'proj-43');
-      await type(provider('openai'), 'provider-key', '  sk-new  ');
-      expect(query<HTMLButtonElement>('provider-save', provider('openai'))!.disabled).toBeFalse();
-      await click(provider('openai'), 'provider-save');
+      const openai = await edit('openai');
+      await type(openai, 'provider-key', '  sk-new  ');
+      expect(query<HTMLButtonElement>('provider-save', openai)!.disabled).toBeFalse();
+      await click(openai, 'provider-save');
       expect(service.save).toHaveBeenCalledOnceWith('p1', 'openai', { api_key: 'sk-new' });
       expect(toast.success).toHaveBeenCalledWith('Saved');
       expect(service.list).toHaveBeenCalledTimes(2);
-      expect(query<HTMLInputElement>('provider-key', provider('openai'))!.value).toBe('');
-      expect(query<HTMLInputElement>('provider-option-project_id', provider('scaleway'))!.value).toBe('proj-43');
+      expect(query('provider-key')).toBeNull();
+      expect(query<HTMLInputElement>('provider-key', await edit('openai'))!.value).toBe('');
     });
 
     it('clears an emptied setting', async () => {
       service.save.and.returnValue(of({ status: 'stored' }));
-      await type(provider('scaleway'), 'provider-option-project_id', '  ');
-      await click(provider('scaleway'), 'provider-save');
+      const scaleway = await edit('scaleway');
+      await type(scaleway, 'provider-option-project_id', '  ');
+      await click(scaleway, 'provider-save');
       expect(service.save).toHaveBeenCalledOnceWith('p1', 'scaleway', { options: { project_id: null } });
     });
 
     it('shows the button busy while it saves', async () => {
       service.save.and.returnValue(new Subject<{ status: string }>());
-      await type(provider('openai'), 'provider-key', 'sk-new');
-      await click(provider('openai'), 'provider-save');
-      const save = query<HTMLButtonElement>('provider-save', provider('openai'))!;
+      const openai = await edit('openai');
+      await type(openai, 'provider-key', 'sk-new');
+      await click(openai, 'provider-save');
+      const save = query<HTMLButtonElement>('provider-save', openai)!;
       expect(save.disabled).toBeTrue();
       expect(save.querySelector('ui-spinner')).not.toBeNull();
     });
 
-    it("shows the server's refusal in the provider", async () => {
+    it("shows the server's refusal in the provider, keeping its form open", async () => {
       service.save.and.returnValue(throwError(() => refusal('API keys cannot be stored: set KAVALAI_BO_ENCRYPTION_KEY')));
-      await type(provider('openai'), 'provider-key', 'sk-new');
-      await click(provider('openai'), 'provider-save');
-      expect(text('provider-save-error', provider('openai'))).toContain('KAVALAI_BO_ENCRYPTION_KEY');
-      expect(query('provider-save-error', provider('scaleway'))).toBeNull();
+      const openai = await edit('openai');
+      await type(openai, 'provider-key', 'sk-new');
+      await click(openai, 'provider-save');
+      expect(text('provider-save-error', openai)).toContain('KAVALAI_BO_ENCRYPTION_KEY');
+      expect(query('provider-key', openai)).not.toBeNull();
     });
 
     it('shows a failed reload after a save', async () => {
       service.save.and.returnValue(of({ status: 'stored' }));
+      const openai = await edit('openai');
       service.list.and.returnValue(throwError(() => refusal('Database gone')));
-      await type(provider('openai'), 'provider-key', 'sk-new');
-      await click(provider('openai'), 'provider-save');
+      await type(openai, 'provider-key', 'sk-new');
+      await click(openai, 'provider-save');
       expect(text('providers-error')).toContain('Database gone');
     });
 
-    it('offers Remove only where something is stored', () => {
-      expect(query('provider-remove', provider('scaleway'))).not.toBeNull();
-      expect(query('provider-remove', provider('openai'))).toBeNull();
-      expect(query('provider-remove', provider('ollama'))).toBeNull();
+    it('offers Remove only where something is stored', async () => {
+      expect(query('provider-remove', await edit('scaleway'))).not.toBeNull();
+      expect(query('provider-remove', await edit('openai'))).toBeNull();
+      expect(query('provider-remove', await edit('ollama'))).toBeNull();
     });
 
     it('removes on a second click, and a Cancel keeps it', async () => {
       service.remove.and.returnValue(of({ status: 'removed' }));
-      await click(provider('scaleway'), 'provider-remove');
+      const scaleway = await edit('scaleway');
+      await click(scaleway, 'provider-remove');
       expect(service.remove).not.toHaveBeenCalled();
-      await click(provider('scaleway'), 'provider-cancel-remove');
-      expect(query('provider-confirm-remove', provider('scaleway'))).toBeNull();
+      await click(scaleway, 'provider-cancel-remove');
+      expect(query('provider-confirm-remove', scaleway)).toBeNull();
 
-      await click(provider('scaleway'), 'provider-remove');
-      expect(text('provider-confirm-remove', provider('scaleway'))).toBe('Remove the stored key and settings');
-      await click(provider('scaleway'), 'provider-confirm-remove');
+      await click(scaleway, 'provider-remove');
+      expect(text('provider-confirm-remove', scaleway)).toBe('Remove the stored key and settings');
+      await click(scaleway, 'provider-confirm-remove');
       expect(service.remove).toHaveBeenCalledOnceWith('p1', 'scaleway');
       expect(toast.success).toHaveBeenCalledWith('Removed');
     });
 
     it('shows a refused removal', async () => {
       service.remove.and.returnValue(throwError(() => refusal('Not an owner')));
-      await click(provider('scaleway'), 'provider-remove');
-      await click(provider('scaleway'), 'provider-confirm-remove');
-      expect(text('provider-save-error', provider('scaleway'))).toContain('Not an owner');
-      expect(query('provider-confirm-remove', provider('scaleway'))).toBeNull();
+      const scaleway = await edit('scaleway');
+      await click(scaleway, 'provider-remove');
+      await click(scaleway, 'provider-confirm-remove');
+      expect(text('provider-save-error', scaleway)).toContain('Not an owner');
+      expect(query('provider-confirm-remove', scaleway)).toBeNull();
     });
 
     it('shows the removal busy', async () => {
       service.remove.and.returnValue(new Subject<{ status: 'removed' | 'unchanged' }>());
-      await click(provider('scaleway'), 'provider-remove');
-      await click(provider('scaleway'), 'provider-confirm-remove');
-      const confirm = query<HTMLButtonElement>('provider-confirm-remove', provider('scaleway'))!;
+      const scaleway = await edit('scaleway');
+      await click(scaleway, 'provider-remove');
+      await click(scaleway, 'provider-confirm-remove');
+      const confirm = query<HTMLButtonElement>('provider-confirm-remove', scaleway)!;
       expect(confirm.disabled).toBeTrue();
       expect(confirm.querySelector('ui-spinner')).not.toBeNull();
     });
   });
 
+  it('counts a provider as configured by its key or a setting', () => {
+    expect(configured(makeProviderStatus())).toBeTrue();
+    expect(configured(makeProviderStatus({ has_key: false, key_source: null }))).toBeFalse();
+    const option = { name: 'host', label: 'Host', value: null, from_environment: false, admin_only: true };
+    expect(configured(makeProviderStatus({ has_key: false, options: [{ ...option, value: 'http://h' }] }))).toBeTrue();
+    expect(configured(makeProviderStatus({ has_key: false, options: [{ ...option, from_environment: true }] }))).toBeTrue();
+  });
+
+  it('says so when no provider is configured, and still offers to add one', async () => {
+    await render({
+      overview: makeProvidersOverview({ providers: [makeProviderStatus({ has_key: false, key_source: null })] }),
+    });
+    expect(text('no-providers')).toContain('No provider is configured');
+    expect(query('provider-add-select')).not.toBeNull();
+  });
+
   it('lets an administrator set the addresses', async () => {
     service.save.and.returnValue(of({ status: 'stored' }));
     await render({ isAdmin: true });
-    const host = query<HTMLInputElement>('provider-option-host', provider('ollama'))!;
+    const host = query<HTMLInputElement>('provider-option-host', await edit('ollama'))!;
     expect(host.disabled).toBeFalse();
     expect(provider('ollama').textContent).not.toContain('Only an administrator');
     await type(provider('ollama'), 'provider-option-host', 'http://ollama:11434');
@@ -241,8 +305,8 @@ describe('ProviderSettingsCard', () => {
   it('disables the keys without an encryption key, but not the other settings', async () => {
     await render({ overview: makeProvidersOverview({ encryption_configured: false }) });
     expect(text('no-encryption')).toContain('KAVALAI_BO_ENCRYPTION_KEY');
-    expect(query<HTMLInputElement>('provider-key', provider('openai'))!.disabled).toBeTrue();
-    expect(query<HTMLInputElement>('provider-option-project_id', provider('scaleway'))!.disabled).toBeFalse();
+    expect(query<HTMLInputElement>('provider-key', await edit('openai'))!.disabled).toBeTrue();
+    expect(query<HTMLInputElement>('provider-option-project_id', await edit('scaleway'))!.disabled).toBeFalse();
   });
 
   it('shows a viewer the status and the settings, without a form', async () => {
@@ -250,6 +314,8 @@ describe('ProviderSettingsCard', () => {
     expect(text('key-status', provider('scaleway'))).toBe('Stored in the backoffice');
     expect(query('provider-key')).toBeNull();
     expect(query('provider-save')).toBeNull();
+    expect(query('provider-edit')).toBeNull();
+    expect(query('provider-add-select')).toBeNull();
     const settings = (name: string) =>
       Array.from(query('provider-options', provider(name))!.querySelectorAll('div')).map((row) =>
         [row.querySelector('dt')!.textContent!.trim(), row.querySelector('dd')!.textContent!.trim()].join(': ')

@@ -385,15 +385,17 @@ describe('ConversationsPage', () => {
     it('opens a panel with the Feedback conditions', async () => {
       await render();
       const button = query<HTMLButtonElement>('more-filters')!;
-      expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(button.getAttribute('aria-controls')).toBe('more-filters-panel');
       expect(button.getAttribute('aria-expanded')).toBe('false');
       expect(query('more-filters-panel')).toBeNull();
       expect(query('more-filters-count')).toBeNull();
 
       await open();
       expect(button.getAttribute('aria-expanded')).toBe('true');
+      // The panel is part of the page, under the toolbar — not a sheet over it.
       const panel = query('more-filters-panel')!;
-      expect(panel.getAttribute('role')).toBe('dialog');
+      expect(panel.closest('ui-toolbar')).toBeNull();
+      expect(el.querySelector('ui-menu')).toBeNull();
       const group = query('feedback-filters')!;
       expect(group.querySelector('legend')!.textContent).toBe('Feedback');
       expect(Array.from(group.querySelectorAll('label')).map((l) => l.textContent!.trim())).toEqual([
@@ -494,31 +496,6 @@ describe('ConversationsPage', () => {
       expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, feedback: null });
     });
 
-    it('closes on Escape, giving focus back to its button', async () => {
-      await render();
-      await open();
-      query<HTMLInputElement>('feedback-up')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await settle(fixture);
-      expect(query('more-filters-panel')).toBeNull();
-      expect(document.activeElement).toBe(query('more-filters'));
-
-      fixture.componentInstance.closeMore(true);
-      expect(query('more-filters-panel')).toBeNull();
-    });
-
-    it('closes when focus leaves it, and stays open while focus moves inside it', async () => {
-      await render();
-      await open();
-      const container = el.querySelector('.more-filters')!;
-      container.dispatchEvent(new FocusEvent('focusout', { relatedTarget: query('feedback-down') }));
-      await settle(fixture);
-      expect(query('more-filters-panel')).not.toBeNull();
-
-      container.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }));
-      await settle(fixture);
-      expect(query('more-filters-panel')).toBeNull();
-    });
-
     it('reads a query value in the panel order, dropping what it does not know', () => {
       expect(parseFeedbackParam('attachment, down,x')).toEqual(['down', 'attachment']);
       expect(parseFeedbackParam(undefined)).toEqual([]);
@@ -529,14 +506,13 @@ describe('ConversationsPage', () => {
       await render();
       await open();
       const group = query('sentiment-filters')!;
-      expect(group.querySelector('legend')!.textContent).toBe('Sentiment');
-      const lists = Array.from(group.querySelectorAll('.sub-group')).map((g) => [
+      expect(group.getAttribute('aria-label')).toBe('Sentiment analysis');
+      const lists = Array.from(group.querySelectorAll('fieldset')).map((g) => [
         g.querySelector('legend')!.textContent,
         ...Array.from(g.querySelectorAll('label')).map((l) => l.textContent!.trim()),
       ]);
       expect(lists).toEqual([
         ['Sentiment', 'Positive', 'Neutral', 'Negative', 'Mixed'],
-        ['Analysed', 'Any', 'Analysed', 'Not analysed'],
         ['Outcome', 'Resolved', 'Partially resolved', 'Unresolved', 'Abandoned', 'Unclear'],
         [
           'Issue',
@@ -549,6 +525,7 @@ describe('ConversationsPage', () => {
           'Frustration',
           'Other',
         ],
+        ['Analysed', 'Any', 'Analysed', 'Not analysed'],
       ]);
       expect(query<HTMLInputElement>('analysed-any')!.checked).toBeTrue();
     });

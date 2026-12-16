@@ -23,30 +23,31 @@
   min-height: 40px;
 }
 
-/* "More filters": the button and its panel, which opens under it, aligned to
-   its right edge. The panel is a grid of fieldsets, one per group of
-   conditions, so a further group takes a column of its own. */
-.more-filters {
-  position: relative;
-}
-
+/* "More filters": a panel under the toolbar, one column per list of
+   conditions. Feedback stands apart from the lists of the sentiment analysis. */
 .filter-panel {
-  width: max-content;
-  max-width: min(56rem, calc(100vw - 2 * var(--space-4)));
+  margin: calc(var(--space-3) - var(--space-5)) 0 var(--space-5);
   padding: var(--space-4);
-}
-
-.filter-panel:focus {
-  outline: none;
+  border: 1px solid var(--color-base-300);
+  background: var(--color-surface);
 }
 
 .filter-groups {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-4);
+  gap: var(--space-4) var(--space-6);
 }
 
-.filter-groups > .filter-group {
+.sentiment-groups {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 0;
+  gap: var(--space-4) var(--space-6);
+  padding-left: var(--space-6);
+  border-left: 1px solid var(--color-base-200);
+}
+
+.filter-group {
   flex: 1 1 11rem;
 }
 

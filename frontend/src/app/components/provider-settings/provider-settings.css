@@ -8,10 +8,32 @@
   margin: 0 0 var(--space-4);
 }
 
-.provider + .provider {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-base-300);
+/* One line per configured provider; its form opens under the line. */
+.provider {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-base-200);
+}
+
+.provider-form,
+.provider-options {
+  margin-top: var(--space-3);
+}
+
+.provider-edit {
+  margin-left: auto;
+}
+
+.provider-add {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-base-200);
+}
+
+.provider-add select {
+  width: auto;
 }
 
 .provider-head {
@@ -19,11 +41,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  margin-bottom: var(--space-3);
 }
 
 .provider-head h3 {
   margin: 0;
+  font-size: var(--text-base);
 }
 
 .changed {
