@@ -47,9 +47,14 @@
       <ui-stat label="Input tokens" link="/llm-call-stats" data-testid="stat-input">{{ s.total_prompt_tokens ?? 0 | number }}</ui-stat>
       <ui-stat label="Output tokens" link="/llm-call-stats" data-testid="stat-output">{{ s.total_completion_tokens ?? 0 | number }}</ui-stat>
       <ui-stat label="Embedding tokens" data-testid="stat-embedding">{{ s.total_embedding_tokens ?? 0 | number }}</ui-stat>
+      @if (feedback()) {
+        <ui-stat label="Satisfaction" link="/feedback" [hint]="votes()" data-testid="stat-satisfaction">{{ satisfaction() }}</ui-stat>
+      }
     </ui-stats>
+  }
 
-    <div class="charts">
+  <div class="charts">
+    @if (summary()) {
       <ui-card title="Activity per day" icon="fa-chart-column" fill data-testid="activity-chart">
         <app-bar-chart
           [bars]="activity()"
@@ -86,8 +91,59 @@
           }
         </ui-card>
       }
-    </div>
-  }
+    }
+    <ui-card title="Feedback per day" icon="fa-thumbs-up" titleLink="/feedback" fill data-testid="feedback-chart">
+      @if (feedback()) {
+        <app-bar-chart
+          [bars]="voteBars()"
+          [series]="feedbackSeries"
+          unit="votes"
+          label="Thumbs up and thumbs down per day"
+          empty="No votes in the last 7 days."
+        />
+      } @else if (feedbackError()) {
+        <ui-alert data-testid="feedback-error">
+          {{ feedbackError() }}
+          <button alert-actions type="button" uiButton="ghost" size="sm" (click)="loadFeedback()" data-testid="feedback-retry">
+            Retry
+          </button>
+        </ui-alert>
+      } @else {
+        <ui-loading label="Reading the feedback" data-testid="feedback-loading" />
+      }
+      @if (feedback(); as f) {
+        <div card-footer class="verdicts" data-testid="verdicts">
+          <span class="verdicts-caption">Conversations, last {{ feedbackDays }} days</span>
+          <dl>
+            <div>
+              <dt>Rated</dt>
+              <dd data-testid="verdict-rated">{{ f.sessions.rated | number }} of {{ f.sessions.total | number }}</dd>
+            </div>
+            <div>
+              <dt>Positive</dt>
+              <dd data-testid="verdict-positive">{{ f.sessions.positive | number }}</dd>
+            </div>
+            <div>
+              <dt>Negative</dt>
+              <dd>
+                <a
+                  routerLink="/conversations"
+                  [queryParams]="{ feedback: 'down' }"
+                  title="The conversations with a thumbs down"
+                  data-testid="verdict-negative"
+                  >{{ f.sessions.negative | number }}</a
+                >
+              </dd>
+            </div>
+            <div>
+              <dt>Mixed</dt>
+              <dd data-testid="verdict-mixed">{{ f.sessions.mixed | number }}</dd>
+            </div>
+          </dl>
+        </div>
+      }
+    </ui-card>
+  </div>
 
   <ui-card title="Connection strings" icon="fa-plug" data-testid="connection-card">
     @if (canRevealPassword()) {

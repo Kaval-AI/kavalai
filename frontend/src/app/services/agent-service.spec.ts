@@ -102,4 +102,61 @@ describe('AgentService', () => {
     expect(req.request.params.has('limit')).toBeFalse();
     req.flush(summary);
   });
+
+  it('should fetch a page of sessions, leaving the unset filters out', () => {
+    service.getSessions('proj123').subscribe();
+    const req = httpMock.expectOne((r) => r.url.startsWith('/api/agents/sessions/proj123'));
+    expect(req.request.method).toBe('GET');
+    expect(req.request.url).toBe('/api/agents/sessions/proj123?limit=50&offset=0');
+    req.flush({ sessions: [], total_count: 0 });
+  });
+
+  it('should fetch sessions by every filter, repeating the feedback conditions', () => {
+    service
+      .getSessions('proj123', 'a1', 'claims & co', '2026-11-23T00:00:00.000Z', '2026-11-24T23:59:00.000Z', 20, 40, 'eval:s:', {
+        feedback: ['up', 'none'],
+      })
+      .subscribe();
+    const req = httpMock.expectOne((r) => r.url.startsWith('/api/agents/sessions/proj123'));
+    expect(req.request.url).toBe(
+      '/api/agents/sessions/proj123?limit=20&offset=40&agent_id=a1&search=claims%20%26%20co' +
+        '&external_id=eval%3As%3A&start_date=2026-11-23T00:00:00.000Z&end_date=2026-11-24T23:59:00.000Z' +
+        '&feedback=up&feedback=none'
+    );
+    req.flush({ sessions: [], total_count: 0 });
+  });
+
+  it('should render a workflow to SVG text', () => {
+    service.renderWorkflowSvg({ nodes: [] }).subscribe((svg) => expect(svg).toBe('<svg/>'));
+    const req = httpMock.expectOne('/api/workflows/render-svg');
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({ workflow: { nodes: [] } });
+    expect(req.request.responseType).toBe('text');
+    req.flush('<svg/>');
+  });
+
+  it('should fetch the statistics of a project, or of one of its agents', () => {
+    service.getAgentStats('proj123').subscribe();
+    httpMock.expectOne('/api/agents/stats/proj123').flush({});
+    service.getAgentStats('proj123', 'a1').subscribe();
+    httpMock.expectOne('/api/agents/stats/proj123?agent_id=a1').flush({});
+
+    service.getSummaryStats('proj123').subscribe();
+    httpMock.expectOne('/api/agents/summary-stats/proj123').flush({});
+    service.getSummaryStats('proj123', 'a1').subscribe();
+    httpMock.expectOne('/api/agents/summary-stats/proj123?agent_id=a1').flush({});
+
+    service.getDailyStats('proj123').subscribe();
+    httpMock.expectOne('/api/agents/stats/proj123?days=7').flush({});
+    service.getDailyStats('proj123', 30, 'a1').subscribe();
+    httpMock.expectOne('/api/agents/stats/proj123?days=30&agent_id=a1').flush({});
+  });
+
+  it('should fetch the details of one session, its feedback included', () => {
+    const details = { session_id: 's1', messages: [], runs: [], tasks: [], feedback: [] };
+    service.getSessionDetails('proj123', 's1').subscribe((d) => expect(d).toEqual(details));
+    const req = httpMock.expectOne('/api/agents/sessions/proj123/s1/details');
+    expect(req.request.method).toBe('GET');
+    req.flush(details);
+  });
 });

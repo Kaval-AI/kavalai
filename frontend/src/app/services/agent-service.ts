@@ -18,7 +18,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { Agent } from '../models/agent';
-import { SessionSummary, SessionDetails } from '../models/session';
+import { SessionFilters, SessionSummary, SessionDetails } from '../models/session';
 import { ChatMessage } from '../models/chat-message';
 import { LLMCallStat, LLMCallStatFilters, LLMCallSummary } from '../models/llm-call-stat';
 
@@ -86,6 +86,8 @@ export class AgentService {
    * the session's caller-supplied key as a prefix — paste
    * `eval:my-suite:pr-412:` to see one experiment's runs, or a full id from a
    * failing case to land on the exact conversation that produced it.
+   * `filters.feedback` keeps the sessions whose feedback matches any of its
+   * conditions, sent as a repeated `feedback` parameter.
    */
   getSessions(
     projectId: string,
@@ -95,7 +97,8 @@ export class AgentService {
     endDate?: string,
     limit: number = 50,
     offset: number = 0,
-    externalId?: string
+    externalId?: string,
+    filters: SessionFilters = {}
   ): Observable<any> {
     let url = `/api/agents/sessions/${projectId}?limit=${limit}&offset=${offset}`;
     if (agentId) {
@@ -112,6 +115,9 @@ export class AgentService {
     }
     if (endDate) {
       url += `&end_date=${endDate}`;
+    }
+    for (const condition of filters.feedback ?? []) {
+      url += `&feedback=${encodeURIComponent(condition)}`;
     }
     return this.http.get<any>(url);
   }

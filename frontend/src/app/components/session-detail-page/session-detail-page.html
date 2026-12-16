@@ -27,6 +27,17 @@
     <a empty-actions uiButton routerLink="/conversations">Back to conversations</a>
   </ui-empty-state>
 } @else {
+  @if (conversationFeedback().length > 0) {
+    <ui-card title="Feedback" icon="fa-thumbs-up" data-testid="conversation-feedback">
+      <p class="form-hint feedback-hint">About the conversation as a whole rather than one answer.</p>
+      <div class="feedback-list">
+        @for (f of conversationFeedback(); track f.id) {
+          <app-feedback-item [feedback]="f" [projectId]="projectId()!" conversationLink="false" agent="false" />
+        }
+      </div>
+    </ui-card>
+  }
+
   @if (unassigned().length > 0) {
     <ui-card title="Messages outside a run" icon="fa-comments" data-testid="unassigned">
       <div class="transcript">
@@ -71,6 +82,17 @@
         </div>
       } @else {
         <p class="text-muted no-messages">This run recorded no messages.</p>
+      }
+
+      @if (block.feedback.length > 0) {
+        <section class="run-section" data-testid="run-feedback">
+          <h3 class="run-section-title">Feedback</h3>
+          <div class="feedback-list">
+            @for (f of block.feedback; track f.id) {
+              <app-feedback-item [feedback]="f" [projectId]="projectId()!" conversationLink="false" agent="false" />
+            }
+          </div>
+        </section>
       }
 
       <section class="run-section" data-testid="run-timeline">

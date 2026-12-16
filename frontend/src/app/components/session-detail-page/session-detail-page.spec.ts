@@ -14,14 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { NEVER, of, throwError } from 'rxjs';
 import { SessionDetailPage } from './session-detail-page';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { SessionDetails } from '../../models/session';
-import { makeMessage, makeModelCall, makeRun, makeTask, settle, signedInAs } from '../../../testing';
+import { makeFeedback, makeMessage, makeModelCall, makeRun, makeTask, settle, signedInAs } from '../../../testing';
 import { OPEN_ALL_RUNS } from './session-detail-page';
 
 describe('SessionDetailPage', () => {
@@ -60,6 +60,7 @@ describe('SessionDetailPage', () => {
       makeTask({ id: 't4', run_id: 'r2-0000000000', name: null, seq: null, errors: ['boom', 'bang'] }),
       makeTask({ id: 't5', run_id: 'r2-0000000000', name: 'fetch', seq: null, errors: null }),
     ],
+    feedback: [],
   };
 
   async function render(project: string | null = 'p1'): Promise<void> {
@@ -87,6 +88,7 @@ describe('SessionDetailPage', () => {
       imports: [SessionDetailPage],
       providers: [
         provideRouter([]),
+        provideHttpClient(),
         { provide: AgentService, useValue: agentService },
         { provide: UserService, useValue: signedInAs('owner') },
         { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({ sessionId: 's1-abcdefghij' })) } },
@@ -128,7 +130,7 @@ describe('SessionDetailPage', () => {
   });
 
   it('says so when the session recorded nothing', async () => {
-    agentService.getSessionDetails.and.returnValue(of({ session_id: 's1', runs: [], messages: [], tasks: [] }));
+    agentService.getSessionDetails.and.returnValue(of({ session_id: 's1', runs: [], messages: [], tasks: [], feedback: [] }));
     await render();
     expect(query('empty')!.textContent).toContain('No runs or messages');
     expect(all('run').length).toBe(0);
@@ -169,6 +171,54 @@ describe('SessionDetailPage', () => {
     const outside = query('unassigned')!;
     expect(outside.textContent).toContain('Imported');
     expect(outside.textContent).toContain('system');
+  });
+
+  it('shows the feedback on an answer under its run, and on the whole conversation above the runs', async () => {
+    agentService.getSessionDetails.and.returnValue(
+      of({
+        ...details,
+        feedback: [
+          makeFeedback({ id: 'f2', run_id: 'r1-0000000000', vote: 'up', comment: 'Second', created_at: '2026-11-24T10:02:00Z' }),
+          makeFeedback({ id: 'f1', run_id: 'r1-0000000000', comment: 'First', created_at: '2026-11-24T10:01:00Z' }),
+          makeFeedback({ id: 'f3', run_id: null, comment: 'Overall **fine**', rating: 4 }),
+          makeFeedback({ id: 'f4', run_id: 'gone', comment: 'On a run no longer listed' }),
+        ],
+      })
+    );
+    await render();
+    const runs = all('run');
+    const onRun = all('feedback-item', query('run-feedback', runs[0])!);
+    expect(onRun.map((f) => f.querySelector('[data-testid="feedback-comment"]')!.textContent!.trim())).toEqual([
+      'First',
+      'Second',
+    ]);
+    expect(query('feedback-conversation', runs[0])).toBeNull();
+    expect(query('feedback-agent', runs[0])).toBeNull();
+    expect(query('run-feedback', runs[1])).toBeNull();
+
+    const overall = query('conversation-feedback')!;
+    expect(overall.querySelector('.ui-card-title')!.textContent).toContain('Feedback');
+    const items = all('feedback-item', overall);
+    expect(items.length).toBe(2);
+    expect(items[0].querySelector('strong')!.textContent).toBe('fine');
+    expect(query('feedback-rating', items[0])!.getAttribute('aria-label')).toBe('4 of 5 stars');
+    expect(items[1].textContent).toContain('On a run no longer listed');
+  });
+
+  it('shows no feedback card without feedback on the conversation', async () => {
+    agentService.getSessionDetails.and.returnValue(of(details));
+    await render();
+    expect(query('conversation-feedback')).toBeNull();
+    expect(query('run-feedback')).toBeNull();
+  });
+
+  it('shows a conversation that holds only feedback', async () => {
+    agentService.getSessionDetails.and.returnValue(
+      of({ session_id: 's1', runs: [], messages: [], tasks: [], feedback: [makeFeedback({ run_id: null })] })
+    );
+    await render();
+    expect(query('empty')).toBeNull();
+    expect(all('feedback-item', query('conversation-feedback')!).length).toBe(1);
   });
 
   it('links each run to its tasks and model calls', async () => {
@@ -290,7 +340,7 @@ describe('SessionDetailPage', () => {
     const runs = Array.from({ length: OPEN_ALL_RUNS + 1 }, (_, i) =>
       makeRun({ id: `run-${i}`, created_at: `2026-11-24T10:0${i}:00Z` })
     );
-    agentService.getSessionDetails.and.returnValue(of({ session_id: 's1', runs, messages: [], tasks: [] }));
+    agentService.getSessionDetails.and.returnValue(of({ session_id: 's1', runs, messages: [], tasks: [], feedback: [] }));
     await render();
     const cards = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="run"]'));
     expect(cards.length).toBe(OPEN_ALL_RUNS + 1);

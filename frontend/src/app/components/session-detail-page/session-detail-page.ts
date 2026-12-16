@@ -21,10 +21,12 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { ChatMessage } from '../../models/chat-message';
+import { FeedbackRecord } from '../../models/feedback';
 import { LLMCallStat } from '../../models/llm-call-stat';
 import { Run } from '../../models/run';
 import { SessionDetails } from '../../models/session';
 import { Task } from '../../models/task';
+import { FeedbackItem } from '../feedback-item/feedback-item';
 import { JsonTreeComponent } from '../json-tree/json-tree';
 import { RunModelCalls } from '../run-model-calls/run-model-calls';
 import { TasksList } from '../tasks-list/tasks-list';
@@ -48,8 +50,8 @@ import {
 /**
  * One run of the conversation as the page shows it: the run, its position
  * (1-based, in the order the runs started), the messages it recorded, the
- * names of the steps it ran (top-level tasks, in execution order), its tasks
- * and the number of errors they recorded.
+ * names of the steps it ran (top-level tasks, in execution order), its tasks,
+ * the number of errors they recorded and the feedback given on its answer.
  */
 export interface RunBlock {
   run: Run;
@@ -58,6 +60,7 @@ export interface RunBlock {
   steps: string[];
   tasks: Task[];
   errors: number;
+  feedback: FeedbackRecord[];
 }
 
 /**
@@ -93,6 +96,7 @@ function hasText(message: ChatMessage): boolean {
     DecimalPipe,
     NgTemplateOutlet,
     RouterLink,
+    FeedbackItem,
     JsonTreeComponent,
     RunModelCalls,
     TasksList,
@@ -130,12 +134,16 @@ export class SessionDetailPage implements OnInit {
    */
   readonly calls = signal<Readonly<Record<string, LLMCallStat[]>>>({});
   readonly unassigned = signal<ChatMessage[]>([]);
+  /** Feedback on the whole conversation, or on a run the session no longer lists. */
+  readonly conversationFeedback = signal<FeedbackRecord[]>([]);
   readonly loading = signal(false);
   readonly error = signal('');
   readonly json = signal<JsonView | null>(null);
 
   readonly shortId = computed(() => this.sessionId()?.slice(0, 8) ?? '');
-  readonly empty = computed(() => this.runs().length === 0 && this.unassigned().length === 0);
+  readonly empty = computed(
+    () => this.runs().length === 0 && this.unassigned().length === 0 && this.conversationFeedback().length === 0
+  );
   readonly formatDuration = formatDuration;
 
   ngOnInit(): void {
@@ -195,6 +203,7 @@ export class SessionDetailPage implements OnInit {
   private group(details: SessionDetails): void {
     const runIds = new Set(details.runs.map((r) => r.id));
     const messages = details.messages.filter(hasText).sort(byCreated);
+    const feedback = [...(details.feedback ?? [])].sort(byCreated);
     this.runs.set(
       [...details.runs].sort(byCreated).map((run, i) => {
         const tasks = details.tasks.filter((t) => t.run_id === run.id);
@@ -205,10 +214,12 @@ export class SessionDetailPage implements OnInit {
           steps: stepNames(tasks),
           tasks,
           errors: tasks.reduce((sum, t) => sum + (t.errors?.length ?? 0), 0),
+          feedback: feedback.filter((f) => f.run_id === run.id),
         };
       })
     );
     this.unassigned.set(messages.filter((m) => !m.run_id || !runIds.has(m.run_id)));
+    this.conversationFeedback.set(feedback.filter((f) => !f.run_id || !runIds.has(f.run_id)));
     const blocks = this.runs();
     const open = blocks.length <= OPEN_ALL_RUNS ? blocks : blocks.slice(-1);
     this.expanded.set(new Set(open.map((b) => b.run.id)));

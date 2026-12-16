@@ -1,0 +1,124 @@
+/* A report: a rule on the left in the colour of its vote, the vote, stars,
+   time and origin on one line, then what the person wrote. */
+:host {
+  display: block;
+}
+
+.feedback {
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--color-verdigris);
+  background: var(--color-base-100);
+}
+
+.feedback.down {
+  border-left-color: var(--color-raspberry);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.vote {
+  font-size: var(--text-md);
+}
+
+.vote-up {
+  color: var(--color-verdigris);
+}
+
+.vote-down {
+  color: var(--color-raspberry);
+}
+
+.stars {
+  display: inline-flex;
+  gap: 2px;
+  color: var(--color-amber);
+  font-size: var(--text-sm);
+}
+
+.when,
+.meta {
+  font-family: var(--font-family-accent);
+  font-size: var(--text-xs);
+  color: var(--color-slate-600);
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.comment {
+  margin-bottom: var(--space-2);
+}
+
+.correction {
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border-left: 3px solid var(--color-primary);
+}
+
+.label {
+  margin-bottom: var(--space-1);
+  font-family: var(--font-family-accent);
+  font-size: var(--text-xs);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--color-slate-500);
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.thumbnail {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--color-base-300);
+  background: var(--color-surface);
+  cursor: zoom-in;
+}
+
+.thumbnail:hover {
+  border-color: var(--color-primary);
+}
+
+.thumbnail:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.thumbnail img {
+  display: block;
+  width: 120px;
+  height: 80px;
+  object-fit: cover;
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.full {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+}

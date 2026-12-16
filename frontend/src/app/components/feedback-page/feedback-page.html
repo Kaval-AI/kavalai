@@ -1,0 +1,145 @@
+<ui-page-header tag="Quality" title="Feedback">
+  What people reported about the agents' answers — votes, ratings, comments and screenshots — newest first.
+  @if (agent(); as a) {
+    <ui-chip page-actions [text]="a.name" title="The agent this page is narrowed to" data-testid="agent-chip" />
+  }
+</ui-page-header>
+
+@if (!projectId()) {
+  <ui-empty-state icon="fa-folder-open" title="No project selected" data-testid="no-project">
+    Choose a project in the sidebar to see its feedback.
+  </ui-empty-state>
+} @else {
+  <ui-toolbar class="filters" data-testid="filters" aria-label="Filter feedback">
+    <ui-field label="Agent" for="feedback-agent" class="filter">
+      <select id="feedback-agent" name="agent" [(ngModel)]="agentId" (ngModelChange)="applyRange()" data-testid="filter-agent">
+        <option value="">All agents</option>
+        @for (a of agents(); track a.id) {
+          <option [value]="a.id">{{ a.name }}</option>
+        }
+      </select>
+    </ui-field>
+    <ui-field label="From" for="feedback-from" class="filter filter-date">
+      <input id="feedback-from" name="from" type="datetime-local" [(ngModel)]="startDate" (change)="applyRange()" data-testid="filter-from" />
+    </ui-field>
+    <ui-field label="To" for="feedback-to" class="filter filter-date">
+      <input id="feedback-to" name="to" type="datetime-local" [(ngModel)]="endDate" (change)="applyRange()" data-testid="filter-to" />
+    </ui-field>
+    <ui-field label="Vote" for="feedback-vote" class="filter filter-vote">
+      <select id="feedback-vote" name="vote" [(ngModel)]="vote" (ngModelChange)="load()" data-testid="filter-vote">
+        <option value="">Any</option>
+        <option value="up">Thumbs up</option>
+        <option value="down">Thumbs down</option>
+      </select>
+    </ui-field>
+    <div class="checks">
+      <label class="check">
+        <input type="checkbox" name="comment" [(ngModel)]="withComment" (ngModelChange)="load()" data-testid="filter-comment" />
+        With comment
+      </label>
+      <label class="check">
+        <input type="checkbox" name="screenshot" [(ngModel)]="withScreenshot" (ngModelChange)="load()" data-testid="filter-screenshot" />
+        With screenshot
+      </label>
+    </div>
+    <ui-field label="Text" for="feedback-search" class="filter filter-search">
+      <input
+        id="feedback-search"
+        name="search"
+        type="search"
+        placeholder="Search comments and corrections"
+        [(ngModel)]="search"
+        (keyup.enter)="load()"
+        data-testid="filter-search"
+      />
+    </ui-field>
+    <button type="button" uiButton class="filter-apply" (click)="load()" [disabled]="loading()" data-testid="apply">
+      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search
+    </button>
+  </ui-toolbar>
+
+  @if (agentsError()) {
+    <ui-alert tone="warning" data-testid="agents-error">
+      {{ agentsError() }} The agent filter lists no agents.
+      <button alert-actions type="button" uiButton="ghost" size="sm" (click)="loadAgents()">Retry</button>
+    </ui-alert>
+  }
+
+  @if (summaryError()) {
+    <ui-alert data-testid="summary-error">
+      {{ summaryError() }}
+      <button alert-actions type="button" uiButton="ghost" size="sm" (click)="loadSummary()" data-testid="summary-retry">
+        Retry
+      </button>
+    </ui-alert>
+  } @else if (summary(); as s) {
+    <ui-stats data-testid="summary">
+      <ui-stat label="Thumbs up" data-testid="stat-up">{{ s.votes_up | number }}</ui-stat>
+      <ui-stat label="Thumbs down" link="/conversations" [queryParams]="{ feedback: 'down' }" data-testid="stat-down">
+        {{ s.votes_down | number }}
+      </ui-stat>
+      <ui-stat label="Satisfaction" [hint]="votes()" data-testid="stat-satisfaction">{{ satisfaction() }}</ui-stat>
+      <ui-stat label="Rated conversations" [hint]="coverage()" data-testid="stat-rated">{{ s.sessions.rated | number }}</ui-stat>
+      <ui-stat
+        label="Average rating"
+        [hint]="s.ratings + (s.ratings === 1 ? ' rating' : ' ratings')"
+        data-testid="stat-rating"
+      >
+        @if (s.rating_average !== null) {
+          {{ s.rating_average | number: '1.1-1' }} / 5
+        } @else {
+          —
+        }
+      </ui-stat>
+    </ui-stats>
+  } @else if (summaryLoading()) {
+    <ui-loading label="Adding up the feedback" data-testid="summary-loading" />
+  }
+
+  <ui-card title="Reports" icon="fa-comment-dots">
+    @if (items().length > 0) {
+      <span card-actions class="count text-muted" data-testid="count">{{ items().length }} of {{ total() }}</span>
+    }
+
+    @if (error() && items().length === 0) {
+      <ui-alert data-testid="error">
+        {{ error() }}
+        <button alert-actions type="button" uiButton="ghost" size="sm" (click)="retry()" data-testid="retry">Retry</button>
+      </ui-alert>
+    } @else if (loading() && items().length === 0) {
+      <ui-loading label="Loading feedback" data-testid="loading" />
+    } @else if (items().length === 0) {
+      <ui-empty-state icon="fa-comment-slash" title="No feedback matches" data-testid="empty">
+        Widen the dates or clear the filters. Feedback arrives through the agent server's
+        <span class="mono">POST /feedback</span>, which the chat widget calls when a person votes or comments.
+        <button empty-actions type="button" uiButton (click)="clearFilters()" data-testid="clear-filters">Clear filters</button>
+      </ui-empty-state>
+    } @else {
+      <ul class="reports" data-testid="reports">
+        @for (f of items(); track f.id) {
+          @if (projectId(); as pid) {
+            <li><app-feedback-item [feedback]="f" [projectId]="pid" [agent]="!agentId" /></li>
+          }
+        }
+      </ul>
+
+      @if (error()) {
+        <ui-alert class="more-error" data-testid="error">
+          {{ error() }}
+          <button alert-actions type="button" uiButton="ghost" size="sm" (click)="retry()" data-testid="retry">Retry</button>
+        </ui-alert>
+      }
+
+      @if (hasMore()) {
+        <div class="more">
+          <button type="button" uiButton (click)="loadMore()" [disabled]="loading()" data-testid="load-more">
+            @if (loading()) {
+              <ui-spinner />
+            }
+            Load more
+          </button>
+        </div>
+      }
+    }
+  </ui-card>
+}

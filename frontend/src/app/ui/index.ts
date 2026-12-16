@@ -35,6 +35,7 @@ export { UiEmptyState } from './empty-state/empty-state';
 export { UiField } from './field/field';
 export { UiInfo } from './info/info';
 export { UiLoading, UiSpinner } from './spinner/spinner';
+export { UiMarkdown, parseMarkdown, safeHref, type MdBlock, type MdInline } from './markdown/markdown';
 export { UiMenu, UiMenuItem } from './menu/menu';
 export { UiNavItem } from './nav-item/nav-item';
 export { UiPageHeader } from './page-header/page-header';

@@ -17,7 +17,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Params, Router, provideRouter } from '@angular/router';
 import { BehaviorSubject, NEVER, of, throwError } from 'rxjs';
-import { ConversationsPage } from './conversations-page';
+import { ConversationsPage, parseFeedbackParam } from './conversations-page';
 import { AgentService } from '../../services/agent-service';
 import { UserService } from '../../services/user-service';
 import { SessionSummary } from '../../models/session';
@@ -61,9 +61,9 @@ describe('ConversationsPage', () => {
 
   /** The arguments of the last `getSessions` call, by name. */
   function lastCall() {
-    const [projectId, agentId, search, start, end, limit, offset, externalId] =
+    const [projectId, agentId, search, start, end, limit, offset, externalId, filters] =
       agentService.getSessions.calls.mostRecent().args;
-    return { projectId, agentId, search, start, end, limit, offset, externalId };
+    return { projectId, agentId, search, start, end, limit, offset, externalId, filters };
   }
 
   beforeEach(async () => {
@@ -105,6 +105,7 @@ describe('ConversationsPage', () => {
     expect(call.agentId).toBeUndefined();
     expect(call.search).toBeUndefined();
     expect(call.externalId).toBeUndefined();
+    expect(call.filters).toEqual({});
     expect(call.limit).toBe(20);
     expect(call.offset).toBe(0);
     const days = (new Date(call.end!).getTime() - new Date(call.start!).getTime()) / 86400000;
@@ -326,5 +327,190 @@ describe('ConversationsPage', () => {
     fixture.componentInstance.loadAgents();
     expect(agentService.getSessions).not.toHaveBeenCalled();
     expect(agentService.getAgentsByProject).not.toHaveBeenCalled();
+  });
+
+  it('shows the feedback of each session: its votes, other feedback, or a dash', async () => {
+    agentService.getSessions.and.returnValue(
+      page([
+        makeSession({ session_id: 's1', votes_up: 2, votes_down: 1, feedback_count: 3 }),
+        makeSession({ session_id: 's2', votes_up: 0, votes_down: 4, feedback_count: 4 }),
+        makeSession({ session_id: 's3', feedback_count: 1 }),
+        makeSession({ session_id: 's4' }),
+      ])
+    );
+    await render();
+    const cells = all('feedback-cell');
+    expect(Array.from(cells[0].querySelectorAll('[role="img"]')).map((e) => e.getAttribute('aria-label'))).toEqual([
+      '2 thumbs up',
+      '1 thumbs down',
+    ]);
+    expect(cells[0].querySelector('.fa-thumbs-up')).not.toBeNull();
+    expect(cells[1].querySelector('.fa-thumbs-up')).toBeNull();
+    expect(cells[1].textContent).toContain('4');
+    expect(cells[2].querySelector('[role="img"]')!.getAttribute('aria-label')).toBe('1 feedback without a vote');
+    expect(cells[3].textContent!.trim()).toBe('—');
+  });
+
+  describe('More filters', () => {
+    let navigate: jasmine.Spy;
+
+    beforeEach(() => {
+      agentService.getSessions.and.returnValue(page([]));
+    });
+
+    async function open(): Promise<void> {
+      navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      query<HTMLButtonElement>('more-filters')!.click();
+      await settle(fixture);
+    }
+
+    function check(value: string, checked = true): void {
+      const box = query<HTMLInputElement>(`feedback-${value}`)!;
+      box.checked = checked;
+      box.dispatchEvent(new Event('change'));
+    }
+
+    it('opens a panel with the Feedback conditions', async () => {
+      await render();
+      const button = query<HTMLButtonElement>('more-filters')!;
+      expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(query('more-filters-panel')).toBeNull();
+      expect(query('more-filters-count')).toBeNull();
+
+      await open();
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      const panel = query('more-filters-panel')!;
+      expect(panel.getAttribute('role')).toBe('dialog');
+      const group = query('feedback-filters')!;
+      expect(group.querySelector('legend')!.textContent).toBe('Feedback');
+      expect(Array.from(group.querySelectorAll('label')).map((l) => l.textContent!.trim())).toEqual([
+        'Thumbs up',
+        'Thumbs down',
+        'Any feedback',
+        'No feedback',
+        'With comment',
+        'With screenshot',
+      ]);
+
+      button.click();
+      await settle(fixture);
+      expect(query('more-filters-panel')).toBeNull();
+    });
+
+    it('applies a checked condition, writes it to the address and shows it as a chip', async () => {
+      await render();
+      await open();
+      check('down');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['down'] });
+      expect(lastCall().offset).toBe(0);
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'down' });
+      expect(navigate.calls.mostRecent().args[1]!.replaceUrl).toBeTrue();
+
+      check('up');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['up', 'down'] });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'up,down' });
+
+      expect(query('more-filters-count')!.textContent!.trim()).toBe('2');
+      expect(query('more-filters')!.getAttribute('aria-label')).toBe('More filters, 2 active');
+      expect(all('filter-chip').map((c) => c.textContent!.replace(/\s+/g, ' ').trim())).toEqual([
+        'Feedback Thumbs up',
+        'Feedback Thumbs down',
+      ]);
+
+      check('up', false);
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['down'] });
+    });
+
+    it('removes a condition with its chip', async () => {
+      queryParams.next({ feedback: 'down,none' });
+      await render();
+      navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      const remove = all('remove-filter');
+      expect(remove[0].getAttribute('aria-label')).toBe('Remove the filter Feedback: Thumbs down');
+      remove[0].click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ feedback: ['none'] });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: 'none' });
+
+      all('remove-filter')[0].click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: null });
+      expect(query('active-filters')).toBeNull();
+    });
+
+    it('reads the conditions from the address, and follows it when it changes', async () => {
+      queryParams.next({ feedback: 'none,up,bogus,up' });
+      await render();
+      expect(lastCall().filters).toEqual({ feedback: ['up', 'none'] });
+      expect(agentService.getSessions).toHaveBeenCalledTimes(1);
+
+      queryParams.next({ feedback: 'up,none' });
+      await settle(fixture);
+      expect(agentService.getSessions).toHaveBeenCalledTimes(1);
+
+      queryParams.next({ feedback: 'attachment' });
+      await settle(fixture);
+      expect(agentService.getSessions).toHaveBeenCalledTimes(2);
+      expect(lastCall().filters).toEqual({ feedback: ['attachment'] });
+      await open();
+      expect(query<HTMLInputElement>('feedback-attachment')!.checked).toBeTrue();
+      expect(query<HTMLInputElement>('feedback-up')!.checked).toBeFalse();
+    });
+
+    it('clears the panel with its Clear button', async () => {
+      queryParams.next({ feedback: 'comment' });
+      await render();
+      await open();
+      query<HTMLButtonElement>('clear-more-filters')!.click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+      expect(query<HTMLButtonElement>('clear-more-filters')!.disabled).toBeTrue();
+    });
+
+    it('clears the conditions with the other filters', async () => {
+      queryParams.next({ feedback: 'down' });
+      await render();
+      navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      query<HTMLButtonElement>('clear-filters')!.click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ feedback: null });
+    });
+
+    it('closes on Escape, giving focus back to its button', async () => {
+      await render();
+      await open();
+      query<HTMLInputElement>('feedback-up')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await settle(fixture);
+      expect(query('more-filters-panel')).toBeNull();
+      expect(document.activeElement).toBe(query('more-filters'));
+
+      fixture.componentInstance.closeMore(true);
+      expect(query('more-filters-panel')).toBeNull();
+    });
+
+    it('closes when focus leaves it, and stays open while focus moves inside it', async () => {
+      await render();
+      await open();
+      const container = el.querySelector('.more-filters')!;
+      container.dispatchEvent(new FocusEvent('focusout', { relatedTarget: query('feedback-down') }));
+      await settle(fixture);
+      expect(query('more-filters-panel')).not.toBeNull();
+
+      container.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }));
+      await settle(fixture);
+      expect(query('more-filters-panel')).toBeNull();
+    });
+
+    it('reads a query value in the panel order, dropping what it does not know', () => {
+      expect(parseFeedbackParam('attachment, down,x')).toEqual(['down', 'attachment']);
+      expect(parseFeedbackParam(undefined)).toEqual([]);
+      expect(parseFeedbackParam('')).toEqual([]);
+    });
   });
 });

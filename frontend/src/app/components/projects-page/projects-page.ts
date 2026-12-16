@@ -31,10 +31,13 @@ import {
   runDurationLines,
   tokenBars,
 } from '../../core/daily-stats';
+import { FEEDBACK_SERIES, percent, satisfaction, voteBars, votesLabel } from '../../core/feedback-stats';
 import { errorMessage } from '../../core/http-error';
+import { FeedbackSummary } from '../../models/feedback';
 import { Project } from '../../models/project';
 import { UserDetails } from '../../models/user-details';
 import { AgentService } from '../../services/agent-service';
+import { FeedbackService } from '../../services/feedback-service';
 import { ProjectService } from '../../services/project-service';
 import { UserService } from '../../services/user-service';
 import {
@@ -56,6 +59,9 @@ Chart.register(...registerables);
 
 /** The days the charts cover, today included. */
 const CHART_DAYS = 7;
+
+/** The days the feedback figures cover: votes are sparse, so a month rather than a week. */
+export const FEEDBACK_DAYS = 30;
 
 /** What `GET /agents/summary-stats/{project}` answers. */
 export interface SummaryStats {
@@ -157,11 +163,14 @@ export function databaseLabel(project: Project): string {
 export class ProjectsPage implements OnInit {
   private readonly projectService = inject(ProjectService);
   private readonly agentService = inject(AgentService);
+  private readonly feedbackService = inject(FeedbackService);
   private readonly userService = inject(UserService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly activitySeries = ACTIVITY_SERIES;
   readonly tokenSeries = TOKEN_SERIES;
+  readonly feedbackSeries = FEEDBACK_SERIES;
+  readonly feedbackDays = FEEDBACK_DAYS;
   readonly lineOptions = durationChartOptions();
 
   readonly loading = signal(true);
@@ -175,6 +184,24 @@ export class ProjectsPage implements OnInit {
   readonly statsError = signal('');
   readonly summary = signal<SummaryStats | null>(null);
   readonly daily = signal<DailyStats | null>(null);
+
+  /** Read apart from the statistics, so that either can fail without hiding the other. */
+  readonly feedbackLoading = signal(false);
+  readonly feedbackError = signal('');
+  readonly feedback = signal<FeedbackSummary | null>(null);
+
+  readonly voteBars = computed(() => {
+    const summary = this.feedback();
+    return summary ? voteBars(summary, CHART_DAYS) : [];
+  });
+  readonly satisfaction = computed(() => {
+    const summary = this.feedback();
+    return summary ? percent(satisfaction(summary)) : '';
+  });
+  readonly votes = computed(() => {
+    const summary = this.feedback();
+    return summary ? `${votesLabel(summary)} in ${FEEDBACK_DAYS} days` : '';
+  });
 
   /** The password an administrator asked to see; listings never carry it. */
   readonly revealedPassword = signal<string | null>(null);
@@ -259,7 +286,11 @@ export class ProjectsPage implements OnInit {
     this.revealError.set('');
     this.summary.set(null);
     this.daily.set(null);
-    if (project) this.loadStats();
+    this.feedback.set(null);
+    if (project) {
+      this.loadStats();
+      this.loadFeedback();
+    }
   }
 
   /** The figures and the per-day statistics, read from the project's agent database. */
@@ -279,6 +310,26 @@ export class ProjectsPage implements OnInit {
       error: (err) => {
         this.statsError.set(errorMessage(err, "The project's database could not be read."));
         this.statsLoading.set(false);
+      },
+    });
+  }
+
+  /** The feedback of the last `FEEDBACK_DAYS` days, evaluation runs left out. */
+  loadFeedback(): void {
+    const project = this.project()!;
+    const start = new Date();
+    start.setDate(start.getDate() - FEEDBACK_DAYS);
+    this.feedback.set(null);
+    this.feedbackLoading.set(true);
+    this.feedbackError.set('');
+    this.feedbackService.getSummary(project.id, { start: start.toISOString() }).subscribe({
+      next: (summary) => {
+        this.feedback.set(summary);
+        this.feedbackLoading.set(false);
+      },
+      error: (err) => {
+        this.feedbackError.set(errorMessage(err, 'The feedback could not be read.'));
+        this.feedbackLoading.set(false);
       },
     });
   }

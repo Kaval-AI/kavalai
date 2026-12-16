@@ -33,6 +33,7 @@ scale, elevation, focus ring).
 | `ui-nav-item`                     | A sidebar destination with its active indicator; `exact`, `compact`. |
 | `ui-menu`, `[uiMenuItem]`         | A dropdown sheet and its entries; `danger` for sign-out; `align="start"`. |
 | `ui-copy-button`                  | Copies its `text` and confirms. |
+| `ui-markdown`                     | Markdown someone else wrote (a feedback comment) as a safe subset: paragraphs, line breaks, bold, italic, code, lists and `http`/`https`/`mailto` links that open in a new tab. Parsed into a tree and rendered without `innerHTML`; an image is its alt text and never loads. |
 | `ui-dialog`                       | A modal box (the native `<dialog>`), centred: `open`, `title`, `closed` on a dismissal; buttons go in `dialog-actions`; `size="md"` (a decision, the default), `lg` or `xl` (a document — JSON, a log). |
 | `app-bar-chart`                   | A stacked bar per day (`bars`, `series`), drawn as SVG; `fillDays` gives quiet days their gap. |
 
@@ -46,6 +47,10 @@ Outside `ui/`:
   `activityBars` and `tokenBars` for `app-bar-chart` (with `ACTIVITY_SERIES`,
   `TOKEN_SERIES`), `callDurationLines` and `runDurationLines` for a Chart.js
   line chart with `durationChartOptions()`, and `hasActivity`.
+- `core/feedback-stats.ts` — `GET /projects/{project}/feedback/summary` as
+  figures and chart data: `satisfaction` (the share of up votes), `percent`,
+  `votesLabel`, `coverage` (the share of conversations with a vote), and
+  `voteBars` with `FEEDBACK_SERIES` for `app-bar-chart`.
 - `src/testing.ts` — the spec helpers (see Testing).
 
 Global primitives in `styles.css`: `.section-tag`, `.wedge-list`,
@@ -99,8 +104,8 @@ Global primitives in `styles.css`: `.section-tag`, `.wedge-list`,
 - Roles are tested where a page hides or disables controls: `signedInAs('admin'
   | 'owner' | 'viewer')` from `src/testing.ts`, with `makeProject({ role })`.
 - Fixtures come from `src/testing.ts` (`makeUser`, `makeProject`, `makeMember`,
-  `makeSession`, `makeRun`, `makeTask`, `makeMessage`, `makeModelCall`, each
-  taking overrides) and `settle(fixture)` lets a fixture finish its work.
+  `makeSession`, `makeRun`, `makeTask`, `makeMessage`, `makeModelCall`,
+  `makeFeedback`, `makeFeedbackSummary`, each taking overrides) and `settle(fixture)` lets a fixture finish its work.
 - Services are tested with `HttpTestingController`, asserting URL, method and
   body.
 - New and changed files reach 100% statement coverage

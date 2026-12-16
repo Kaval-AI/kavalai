@@ -17,8 +17,8 @@ interface without their runtime data ever meeting.
 
 Every page sits in one frame: a top bar with the user menu (**Profile**,
 **Sign out**), and a sidebar with the **project switcher** above the pages of
-the active project — **Overview**, **Conversations**, **Model calls**,
-**Agents**, **RAG** and **Settings** — and, for administrators,
+the active project — **Overview**, **Conversations**, **Feedback**,
+**Model calls**, **Agents**, **RAG** and **Settings** — and, for administrators,
 **Users**. The switcher names the active project and the database its runs are
 read from; it is the one place the active project changes, and every page
 follows it.
@@ -278,7 +278,20 @@ The figures and charts of the **Overview** are read from the agent database
 rather than from the backoffice's own: conversations, runs, messages and tasks,
 the tokens of the last seven days per day, and the average model call and run.
 They are the first indication that a project's connection is sound and that
-the runtime is in fact writing to the schema the project names. Beneath them,
+the runtime is in fact writing to the schema the project names.
+
+The **Satisfaction** figure is the share of thumbs-up votes among all votes
+of the last 30 days, with the number of votes beneath it, and a dash when there
+were none; it opens the **Feedback** page. The **Feedback per day** card beside
+the charts stacks the up and down votes of the same seven days as the other
+charts, and closes with the verdicts of the conversations started in the last
+30 days: how many received a vote, of how many, and how many of those received
+only up votes (positive), only down votes (negative) or both (mixed). The
+negative count opens the conversations narrowed to those with a thumbs down.
+Feedback is read separately from the other figures, so a database without the
+feedback table still shows its activity, and the reverse. Conversations
+recorded by evaluation runs are left out of every feedback figure: they grade
+the agent, and are not what its users reported. Beneath the charts,
 the **Connection strings** card gives the agent database's URI in the forms an
 agent server and a client library take, with the password masked.
 
@@ -345,6 +358,19 @@ run — and that is the time each entry shows. A conversation resumed today
 therefore stands above one begun today and left idle since. The date range,
 by contrast, filters on the time a session was created.
 
+The **Feedback** column counts the thumbs-up and thumbs-down votes a
+conversation received, or the reports without a vote, and shows a dash for a
+conversation nobody rated. **More filters** at the end of the toolbar opens a
+panel of further conditions, grouped by subject. Its **Feedback** group lists
+**Thumbs up**, **Thumbs down**, **Any feedback**, **No feedback**, **With
+comment** and **With screenshot**; a conversation is listed when it matches any
+checked condition, and the list follows each change at once, as it follows the
+agent and the dates. The button counts the conditions in force, and each is
+shown as a chip beneath the toolbar whose cross removes it. The conditions are
+kept in the address as ``?feedback=down`` or ``?feedback=up,none``, which is
+how the Overview and the Feedback page link to a narrowed list; **Clear
+filters** removes them with the rest.
+
 
 The task debugger
 -----------------
@@ -372,6 +398,12 @@ fills most closely. Two agent steps that run in parallel branches can
 therefore exchange a call. The model calls of a run are drawn once its list
 of model calls has loaded, which in a conversation means once the run has
 been opened.
+
+Feedback is shown where it belongs. A report on one answer sits in a
+**Feedback** section of that run, beneath its messages; a report on the
+conversation as a whole, or on a run the session no longer holds, sits in a
+**Feedback** card above the runs. Each report appears as on the Feedback page
+described below.
 
 Each task records its duration and its status, and exposes the value that
 entered it and the value that left it. Opening a step shows, for a model step,
@@ -406,6 +438,46 @@ and output are stored, so a wrong answer can be traced to the step that first
 went wrong rather than inferred from the final reply. The rows come from the
 task-logger backend described in :doc:`../guides/observability`, and are
 written only when a workflow is run with one configured.
+
+
+Feedback
+--------
+
+The **Feedback** page lists what people reported about the agents' answers,
+newest first: the votes, ratings, comments, corrections and screenshots that
+reach the agent server's ``POST /feedback``, usually from the chat widget (see
+:doc:`../guides/feedback`). Reports on conversations recorded by evaluation
+runs are left out. The page opens on the last 30 days rather than the
+conversations' seven, because feedback is given far less often than a
+conversation is held.
+
+Above the list, five figures describe the same agent and dates: the
+**Thumbs up** and **Thumbs down** votes, the **Satisfaction** — the share of up
+votes among all votes — the **Rated conversations**, with the share of the
+conversations started in the range that they represent, and the **Average
+rating** of the reports that carry stars. The share of rated conversations is
+shown because satisfaction alone misleads: people vote rarely, and more
+readily when something went wrong.
+
+The toolbar narrows the page by **Agent**, **From** and **To**, which apply to
+the figures and the list alike, and by **Vote**, **With comment**, **With
+screenshot** and a **Text** search over the comments and corrections, which
+narrow the list only. Each report shows its vote, its rating as stars, when it
+was given, the agent, the ``source`` and ``author`` the client recorded, its
+tags, the comment, the **Correction** — what the answer should have been — and
+a thumbnail of each screenshot, which opens full size. **Open conversation**
+leads to the conversation, and the line beside it names the run the report is
+about, or the conversation as a whole.
+
+Comments and corrections are markdown written by whoever could reach the chat,
+and are displayed as a restricted subset of it: paragraphs and line breaks,
+bold, italic, code, lists, and links to ``http``, ``https`` and ``mailto``
+addresses, which open in a new tab. The text is never inserted as HTML, so
+markup in a comment is shown as written, and a link to any other scheme stays
+text. An image in a comment is shown as its alternative text and is not
+loaded, since a remote image would tell its author who read the comment and
+when. The screenshots themselves are served by the backoffice from the agent
+database, to members of the project only.
 
 
 Model calls

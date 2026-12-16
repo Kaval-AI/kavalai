@@ -98,3 +98,14 @@
 .run-toggle {
   margin-top: var(--space-4);
 }
+
+/* The feedback on an answer or on the conversation, one report under the other. */
+.feedback-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.feedback-hint {
+  margin: 0 0 var(--space-3);
+}

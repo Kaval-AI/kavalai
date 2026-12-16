@@ -40,6 +40,7 @@ describe('RunTasksPage', () => {
       makeTask({ id: 't2', name: 'compose', run_id: 'r1', seq: 1, node_type: 'llm', errors: ['Timed out'] }),
       makeTask({ id: 't3', name: 'other run', run_id: 'r2' }),
     ],
+    feedback: [],
     ...overrides,
   });
 

@@ -1,0 +1,54 @@
+/* Text set in the surrounding type: paragraphs and lists close together, code
+   on the page ground, links underlined so they read as links inside prose. */
+:host {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+p,
+ul,
+ol,
+pre {
+  margin: 0 0 var(--space-2);
+}
+
+:host > :last-child {
+  margin-bottom: 0;
+}
+
+ul,
+ol {
+  padding-left: var(--space-5);
+}
+
+li + li {
+  margin-top: var(--space-1);
+}
+
+code {
+  padding: 0 var(--space-1);
+  background: var(--color-base-100);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family-accent);
+}
+
+.ui-markdown-code {
+  max-height: 24em;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-base-100);
+  border-left: 3px solid var(--color-base-300);
+  white-space: pre-wrap;
+}
+
+.ui-markdown-code code {
+  padding: 0;
+  background: none;
+}
+
+a {
+  text-decoration: underline;
+  text-decoration-color: var(--color-lime-400);
+  text-underline-offset: 2px;
+}

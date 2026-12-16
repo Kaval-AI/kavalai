@@ -49,10 +49,90 @@
         data-testid="filter-search"
       />
     </ui-field>
+    <div class="more-filters" (focusout)="closeOnFocusOut($event)" (keydown.escape)="closeMore(true)">
+      <button
+        #moreButton
+        type="button"
+        uiButton
+        class="filter-apply"
+        aria-haspopup="dialog"
+        aria-controls="more-filters-panel"
+        [attr.aria-expanded]="moreOpen()"
+        [attr.aria-label]="extraCount() ? 'More filters, ' + extraCount() + ' active' : null"
+        (click)="toggleMore()"
+        data-testid="more-filters"
+      >
+        <i class="fa-solid fa-sliders" aria-hidden="true"></i> More filters
+        @if (extraCount() > 0) {
+          <ui-badge tone="primary" aria-hidden="true" data-testid="more-filters-count">{{ extraCount() }}</ui-badge>
+        }
+      </button>
+      @if (moreOpen()) {
+        <ui-menu
+          id="more-filters-panel"
+          role="dialog"
+          aria-label="More filters"
+          tabindex="-1"
+          class="filter-panel"
+          data-testid="more-filters-panel"
+        >
+          <div class="filter-groups">
+            <fieldset class="filter-group" data-testid="feedback-filters">
+              <legend>Feedback</legend>
+              @for (option of feedbackOptions; track option.value) {
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    [checked]="feedback().includes(option.value)"
+                    (change)="toggleFeedback(option.value, $any($event.target).checked)"
+                    [attr.data-testid]="'feedback-' + option.value"
+                  />
+                  <i [class]="option.icon" aria-hidden="true"></i>
+                  {{ option.label }}
+                </label>
+              }
+            </fieldset>
+          </div>
+          <div class="filter-panel-actions">
+            <span class="form-hint">A conversation matching any checked condition is listed.</span>
+            <button
+              type="button"
+              uiButton="ghost"
+              size="sm"
+              (click)="clearFeedback()"
+              [disabled]="feedback().length === 0"
+              data-testid="clear-more-filters"
+            >
+              Clear
+            </button>
+          </div>
+        </ui-menu>
+      }
+    </div>
     <button type="button" uiButton class="filter-apply" (click)="load()" [disabled]="loading()" data-testid="apply">
       <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search
     </button>
   </ui-toolbar>
+
+  @if (activeFeedback().length > 0) {
+    <ul class="active-filters" aria-label="Active filters" data-testid="active-filters">
+      @for (option of activeFeedback(); track option.value) {
+        <li class="filter-chip" data-testid="filter-chip">
+          <span class="filter-chip-group">Feedback</span>
+          {{ option.label }}
+          <button
+            type="button"
+            class="filter-chip-remove"
+            [attr.aria-label]="'Remove the filter Feedback: ' + option.label"
+            (click)="removeFeedback(option.value)"
+            data-testid="remove-filter"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </li>
+      }
+    </ul>
+  }
 
   @if (agentsError()) {
     <ui-alert tone="warning" data-testid="agents-error">
@@ -97,6 +177,7 @@
               <th class="num">Runs</th>
               <th class="num">Messages</th>
               <th class="num">Errors</th>
+              <th>Feedback</th>
             </tr>
           </thead>
           <tbody>
@@ -135,6 +216,26 @@
                     <ui-badge tone="error" data-testid="errors-badge">{{ s.errors_count | number }}</ui-badge>
                   } @else {
                     <span class="text-muted">0</span>
+                  }
+                </td>
+                <td class="text-nowrap" data-testid="feedback-cell">
+                  @if (s.votes_up > 0 || s.votes_down > 0) {
+                    @if (s.votes_up > 0) {
+                      <span class="vote vote-up" role="img" [attr.aria-label]="s.votes_up + ' thumbs up'" [title]="s.votes_up + ' thumbs up'">
+                        <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i> {{ s.votes_up | number }}
+                      </span>
+                    }
+                    @if (s.votes_down > 0) {
+                      <span class="vote vote-down" role="img" [attr.aria-label]="s.votes_down + ' thumbs down'" [title]="s.votes_down + ' thumbs down'">
+                        <i class="fa-solid fa-thumbs-down" aria-hidden="true"></i> {{ s.votes_down | number }}
+                      </span>
+                    }
+                  } @else if (s.feedback_count > 0) {
+                    <span class="vote" role="img" [attr.aria-label]="s.feedback_count + ' feedback without a vote'" [title]="s.feedback_count + ' feedback without a vote'">
+                      <i class="fa-regular fa-comment" aria-hidden="true"></i> {{ s.feedback_count | number }}
+                    </span>
+                  } @else {
+                    <span class="text-muted" title="No feedback">—</span>
                   }
                 </td>
               </tr>

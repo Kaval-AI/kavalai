@@ -21,9 +21,10 @@ import { DailyStats } from '../../core/daily-stats';
 import { Project } from '../../models/project';
 import { UserDetails } from '../../models/user-details';
 import { AgentService } from '../../services/agent-service';
+import { FeedbackService } from '../../services/feedback-service';
 import { ProjectService } from '../../services/project-service';
 import { UserService } from '../../services/user-service';
-import { Role, makeProject, makeUser, settle, signedInAs } from '../../../testing';
+import { Role, makeFeedbackSummary, makeProject, makeUser, settle, signedInAs } from '../../../testing';
 import { ProjectsPage, activeProjectOf, connectionStrings, databaseLabel } from './projects-page';
 
 const SUMMARY = {
@@ -65,6 +66,7 @@ describe('ProjectsPage', () => {
   let el: HTMLElement;
   let projects: jasmine.SpyObj<ProjectService>;
   let agents: jasmine.SpyObj<AgentService>;
+  let feedback: jasmine.SpyObj<FeedbackService>;
   let users: jasmine.SpyObj<UserService>;
   let details: BehaviorSubject<UserDetails | null>;
 
@@ -100,12 +102,15 @@ describe('ProjectsPage', () => {
     agents = jasmine.createSpyObj<AgentService>('AgentService', ['getSummaryStats', 'getDailyStats']);
     agents.getSummaryStats.and.returnValue(of(SUMMARY));
     agents.getDailyStats.and.returnValue(of(daily()));
+    feedback = jasmine.createSpyObj<FeedbackService>('FeedbackService', ['getSummary']);
+    feedback.getSummary.and.returnValue(of(makeFeedbackSummary({ by_day: [] })));
     await TestBed.configureTestingModule({
       imports: [ProjectsPage],
       providers: [
         provideRouter([]),
         { provide: ProjectService, useValue: projects },
         { provide: AgentService, useValue: agents },
+        { provide: FeedbackService, useValue: feedback },
         { provide: UserService, useValue: signedInAs() },
       ],
     }).compileComponents();
@@ -238,6 +243,86 @@ describe('ProjectsPage', () => {
       await settle(fixture);
       expect(query('stats-error')).toBeNull();
       expect(text('stat-sessions')).toContain('12');
+    });
+  });
+
+  describe('feedback', () => {
+    it('reads the last 30 days of feedback of the project', async () => {
+      await render();
+      const [projectId, filters] = feedback.getSummary.calls.mostRecent().args;
+      expect(projectId).toBe('p1');
+      const days = (Date.now() - new Date(filters!.start!).getTime()) / 86400000;
+      expect(days).toBeCloseTo(30, 0);
+      expect(filters!.end).toBeUndefined();
+    });
+
+    it('shows the satisfaction among the figures, linking to the feedback', async () => {
+      feedback.getSummary.and.returnValue(of(makeFeedbackSummary({ votes_up: 41, votes_down: 9 })));
+      await render();
+      expect(text('stat-satisfaction')).toContain('Satisfaction');
+      expect(text('stat-satisfaction')).toContain('82 %');
+      expect(text('stat-satisfaction')).toContain('50 votes in 30 days');
+      expect(query('stat-satisfaction')!.querySelector('a')!.getAttribute('href')).toBe('/feedback');
+    });
+
+    it('shows a dash for the satisfaction without votes', async () => {
+      feedback.getSummary.and.returnValue(of(makeFeedbackSummary({ votes_up: 0, votes_down: 0, by_day: [] })));
+      await render();
+      expect(text('stat-satisfaction')).toContain('—');
+      expect(text('stat-satisfaction')).toContain('0 votes');
+      expect(text('feedback-chart')).toContain('No votes in the last 7 days.');
+    });
+
+    it('draws the votes per day and the verdicts of the conversations', async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      feedback.getSummary.and.returnValue(
+        of(
+          makeFeedbackSummary({
+            by_day: [{ date: today, up: 3, down: 1 }],
+            sessions: { total: 240, rated: 16, positive: 12, negative: 3, mixed: 1 },
+          })
+        )
+      );
+      await render();
+      const card = query('feedback-chart')!;
+      expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain('Thumbs up and thumbs down per day');
+      expect(card.querySelector('.ui-card-title a')!.getAttribute('href')).toBe('/feedback');
+      expect(text('verdicts')).toContain('Conversations, last 30 days');
+      expect(text('verdict-rated')).toBe('16 of 240');
+      expect(text('verdict-positive')).toBe('12');
+      expect(text('verdict-mixed')).toBe('1');
+      const negative = query<HTMLAnchorElement>('verdict-negative')!;
+      expect(negative.textContent!.trim()).toBe('3');
+      expect(negative.getAttribute('href')).toBe('/conversations?feedback=down');
+    });
+
+    it('shows a spinner while the feedback is read', async () => {
+      feedback.getSummary.and.returnValue(NEVER);
+      await render();
+      expect(query('feedback-loading')).not.toBeNull();
+      expect(query('stat-satisfaction')).toBeNull();
+      expect(query('verdicts')).toBeNull();
+    });
+
+    it('shows why the feedback could not be read, keeps the statistics, and reads it again on Retry', async () => {
+      feedback.getSummary.and.returnValue(throwError(() => httpError(503, 'Feedback table missing.')));
+      await render();
+      expect(text('feedback-error')).toContain('Feedback table missing.');
+      expect(query('stat-satisfaction')).toBeNull();
+      expect(text('stat-sessions')).toContain('12');
+
+      feedback.getSummary.and.returnValue(of(makeFeedbackSummary()));
+      query<HTMLButtonElement>('feedback-retry')!.click();
+      await settle(fixture);
+      expect(query('feedback-error')).toBeNull();
+      expect(text('stat-satisfaction')).toContain('75 %');
+    });
+
+    it('keeps the feedback when the statistics cannot be read', async () => {
+      agents.getSummaryStats.and.returnValue(throwError(() => httpError(503, 'Database is not connected.')));
+      await render();
+      expect(query('stats-error')).not.toBeNull();
+      expect(query('verdicts')).not.toBeNull();
     });
   });
 

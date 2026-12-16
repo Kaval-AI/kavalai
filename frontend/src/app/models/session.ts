@@ -15,6 +15,7 @@ limitations under the License.
 */
 
 import { ChatMessage } from './chat-message';
+import { FeedbackRecord } from './feedback';
 import { Run } from './run';
 import { Task } from './task';
 
@@ -33,6 +34,25 @@ export interface SessionSummary {
   created_at: string;
   /** Last activity: moved by every run, and the order of the conversation list. */
   updated_at: string;
+  votes_up: number;
+  votes_down: number;
+  /** Every feedback report on the session, with or without a vote. */
+  feedback_count: number;
+}
+
+/**
+ * A condition on a session's feedback: a vote, any or no feedback at all, a
+ * comment or an attachment.
+ */
+export type SessionFeedbackCondition = 'up' | 'down' | 'any' | 'none' | 'comment' | 'attachment';
+
+/**
+ * The conversation list's filters beyond the positional ones of
+ * `AgentService.getSessions`. A list holds conditions of which any may match;
+ * further groups of conditions join this object as fields of their own.
+ */
+export interface SessionFilters {
+  feedback?: SessionFeedbackCondition[];
 }
 
 export interface SessionDetails {
@@ -40,4 +60,6 @@ export interface SessionDetails {
   messages: ChatMessage[];
   runs: Run[];
   tasks: Task[];
+  /** The session's feedback, oldest first. */
+  feedback: FeedbackRecord[];
 }

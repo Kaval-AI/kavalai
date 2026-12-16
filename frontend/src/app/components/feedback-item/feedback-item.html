@@ -1,0 +1,89 @@
+@let f = feedback();
+<article class="feedback" [class.down]="f.vote === 'down'" data-testid="feedback-item">
+  <header class="head">
+    @if (f.vote === 'up') {
+      <i class="fa-solid fa-thumbs-up vote vote-up" role="img" aria-label="Thumbs up" title="Thumbs up" data-testid="feedback-vote"></i>
+    } @else if (f.vote === 'down') {
+      <i class="fa-solid fa-thumbs-down vote vote-down" role="img" aria-label="Thumbs down" title="Thumbs down" data-testid="feedback-vote"></i>
+    }
+    @if (f.rating) {
+      <span class="stars" role="img" [attr.aria-label]="ratingLabel()" [title]="ratingLabel()" data-testid="feedback-rating">
+        @for (star of stars; track star) {
+          <i [class]="star <= f.rating ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+        }
+      </span>
+    }
+    <time class="when" [attr.datetime]="f.created_at" data-testid="feedback-when">{{ f.created_at | date: 'medium' }}</time>
+    @if (agent() && f.agent_name) {
+      <span class="meta" data-testid="feedback-agent">{{ f.agent_name }}</span>
+    }
+    @if (f.source) {
+      <span class="meta mono" title="Where the feedback was given" data-testid="feedback-source">{{ f.source }}</span>
+    }
+    @if (f.author) {
+      <span class="meta" data-testid="feedback-author">by {{ f.author }}</span>
+    }
+    @if (isEval()) {
+      <ui-badge tone="warning" title="Recorded by an evaluation run">eval</ui-badge>
+    }
+  </header>
+
+  @if (f.tags.length > 0) {
+    <div class="tags" data-testid="feedback-tags">
+      @for (tag of f.tags; track tag) {
+        <ui-badge tone="info">{{ tag }}</ui-badge>
+      }
+    </div>
+  }
+
+  @if (f.comment) {
+    <ui-markdown class="comment" [text]="f.comment" data-testid="feedback-comment" />
+  }
+
+  @if (f.correction) {
+    <div class="correction" data-testid="feedback-correction">
+      <div class="label">Correction</div>
+      <ui-markdown [text]="f.correction" />
+    </div>
+  }
+
+  @if (f.attachments.length > 0) {
+    <ul class="attachments" aria-label="Screenshots">
+      @for (a of f.attachments; track a.id) {
+        <li>
+          <button
+            type="button"
+            class="thumbnail"
+            [attr.aria-label]="'Show ' + nameOf(a) + ' full size'"
+            (click)="open(a)"
+            data-testid="feedback-attachment"
+          >
+            <img loading="lazy" [src]="url(a)" [alt]="nameOf(a)" />
+          </button>
+        </li>
+      }
+    </ul>
+  }
+
+  @if (conversationLink()) {
+    <footer class="foot">
+      <a [routerLink]="['/conversations', f.session_id]" data-testid="feedback-conversation">
+        <i class="fa-solid fa-comments" aria-hidden="true"></i> Open conversation
+      </a>
+      @if (f.run_id) {
+        <span class="text-muted" data-testid="feedback-run">
+          on run <span class="mono" [title]="f.run_id">{{ shortId(f.run_id) }}</span>
+        </span>
+      } @else {
+        <span class="text-muted" data-testid="feedback-run">on the whole conversation</span>
+      }
+    </footer>
+  }
+</article>
+
+<ui-dialog size="xl" [open]="viewing() !== null" [title]="viewing() ? nameOf(viewing()!) : ''" (closed)="close()" data-testid="attachment-dialog">
+  @if (viewing(); as a) {
+    <img class="full" [src]="url(a)" [alt]="nameOf(a)" data-testid="attachment-full" />
+  }
+  <button dialog-actions type="button" uiButton (click)="close()" data-testid="close-attachment">Close</button>
+</ui-dialog>

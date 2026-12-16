@@ -1,0 +1,39 @@
+@for (block of blocks(); track $index) {
+  @switch (block.kind) {
+    @case ('paragraph') {
+      <p><ng-container *ngTemplateOutlet="inline; context: { $implicit: block.children }" /></p>
+    }
+    @case ('code') {
+      <pre class="ui-markdown-code"><code>{{ block.text }}</code></pre>
+    }
+    @case ('list') {
+      @if (block.ordered) {
+        <ol [start]="block.start">
+          @for (item of block.items; track $index) {
+            <li><ng-container *ngTemplateOutlet="inline; context: { $implicit: item }" /></li>
+          }
+        </ol>
+      } @else {
+        <ul>
+          @for (item of block.items; track $index) {
+            <li><ng-container *ngTemplateOutlet="inline; context: { $implicit: item }" /></li>
+          }
+        </ul>
+      }
+    }
+  }
+}
+
+<!-- One node after the other with no whitespace between them, which would show as spaces. -->
+<ng-template #inline let-nodes>
+  @for (node of nodes; track $index) {
+    @switch (node.kind) {
+      @case ('text') {<ng-container>{{ node.text }}</ng-container>}
+      @case ('break') {<br />}
+      @case ('code') {<code>{{ node.text }}</code>}
+      @case ('strong') {<strong><ng-container *ngTemplateOutlet="inline; context: { $implicit: node.children }" /></strong>}
+      @case ('em') {<em><ng-container *ngTemplateOutlet="inline; context: { $implicit: node.children }" /></em>}
+      @case ('link') {<a [href]="node.href" target="_blank" rel="noopener noreferrer nofollow"><ng-container *ngTemplateOutlet="inline; context: { $implicit: node.children }" /></a>}
+    }
+  }
+</ng-template>

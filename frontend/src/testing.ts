@@ -23,6 +23,7 @@ limitations under the License.
 import { ComponentFixture } from '@angular/core/testing';
 import { BehaviorSubject, of } from 'rxjs';
 import { ChatMessage } from './app/models/chat-message';
+import { FeedbackRecord, FeedbackSummary } from './app/models/feedback';
 import { LLMCallStat } from './app/models/llm-call-stat';
 import { Project } from './app/models/project';
 import { Run } from './app/models/run';
@@ -108,6 +109,9 @@ export function makeSession(overrides: Partial<SessionSummary> = {}): SessionSum
     last_message: '{"cards": []}',
     created_at: CREATED,
     updated_at: CREATED,
+    votes_up: 0,
+    votes_down: 0,
+    feedback_count: 0,
     ...overrides,
   };
 }
@@ -182,6 +186,46 @@ export function makeModelCall(overrides: Partial<LLMCallStat> = {}): LLMCallStat
     response_data: { content: 'Hi' },
     created_at: CREATED,
     updated_at: CREATED,
+    ...overrides,
+  };
+}
+
+/** A thumbs-down report on run `r1` with a comment and nothing else. */
+export function makeFeedback(overrides: Partial<FeedbackRecord> = {}): FeedbackRecord {
+  return {
+    id: 'f1',
+    agent_id: 'a1',
+    agent_name: 'pulse_answer',
+    session_id: 's1',
+    run_id: 'r1',
+    external_id: null,
+    vote: 'down',
+    rating: null,
+    comment: 'The total is **wrong**.',
+    correction: null,
+    tags: [],
+    source: 'widget',
+    author: null,
+    metadata: null,
+    attachments: [],
+    created_at: CREATED,
+    updated_at: CREATED,
+    ...overrides,
+  };
+}
+
+/** Three up votes and one down over four rated conversations of twenty. */
+export function makeFeedbackSummary(overrides: Partial<FeedbackSummary> = {}): FeedbackSummary {
+  return {
+    votes_up: 3,
+    votes_down: 1,
+    ratings: 2,
+    rating_average: 4.5,
+    rating_counts: [0, 0, 0, 1, 1],
+    comments: 2,
+    attachments: 1,
+    sessions: { total: 20, rated: 4, positive: 3, negative: 1, mixed: 0 },
+    by_day: [{ date: '2026-11-24', up: 3, down: 1 }],
     ...overrides,
   };
 }

@@ -1,0 +1,76 @@
+/* The filters: labelled fields in one wrapping row, the checkboxes and the
+   button on their baseline. */
+.filters {
+  align-items: flex-end;
+  margin-bottom: var(--space-5);
+}
+.filters .filter {
+  flex: 1 1 150px;
+  margin-bottom: 0;
+}
+.filters .filter-date {
+  flex: 1 1 190px;
+}
+.filters .filter-vote {
+  flex: 0 1 140px;
+}
+.filters .filter-search {
+  flex: 2 1 200px;
+}
+.filters input:not([type='checkbox']),
+.filters select {
+  min-width: 0;
+  width: 100%;
+}
+.filter-apply {
+  min-height: 40px;
+}
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-height: 40px;
+}
+
+/* A checkbox and its words, set as text rather than as a field's label. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-family: var(--font-family-body);
+  font-size: var(--text-sm);
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--color-base-content);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.count {
+  font-family: var(--font-family-accent);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  letter-spacing: 1px;
+}
+
+.reports {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-4);
+}
+
+.more-error {
+  margin-top: var(--space-4);
+}

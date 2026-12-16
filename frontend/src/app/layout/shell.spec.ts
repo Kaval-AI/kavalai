@@ -94,6 +94,7 @@ describe('Shell', () => {
     expect(navLabels('project-nav')).toEqual([
       'Overview',
       'Conversations',
+      'Feedback',
       'Model calls',
       'Agents',
       'RAG',

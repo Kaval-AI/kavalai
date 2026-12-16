@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 import { routes, pageTitle } from './app.routes';
+import { FeedbackPage } from './components/feedback-page/feedback-page';
 import { UserEditPage } from './components/user-edit-page/user-edit-page';
 import { UsersPage } from './components/users-page/users-page';
 
@@ -25,6 +26,7 @@ describe('routes', () => {
       'conversations',
       'conversations/:sessionId',
       'conversations/:sessionId/runs/:runId/tasks',
+      'feedback',
       'llm-call-stats',
       'agents',
       'rag',
@@ -50,6 +52,12 @@ describe('routes', () => {
 
   it('sends the removed Runs page to the conversations, where the runs are', () => {
     expect(routes.find((r) => r.path === 'workflows')!.redirectTo).toBe('conversations');
+  });
+
+  it('gives the feedback its own page', () => {
+    const route = routes.find((r) => r.path === 'feedback')!;
+    expect(route.component).toBe(FeedbackPage);
+    expect(route.title).toBe('Feedback · Kaval.AI backoffice');
   });
 
   it('names the product after the page', () => {
