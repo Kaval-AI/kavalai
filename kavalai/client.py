@@ -15,7 +15,7 @@ limitations under the License.
 """
 
 import urllib.parse
-from typing import AsyncGenerator, Optional, Type
+from typing import Any, AsyncGenerator, Optional, Type
 
 import httpx
 from json_schema_to_pydantic import create_model
@@ -55,6 +55,7 @@ class AgentClient:
         self.timeout = timeout
         self.transport = transport
         self.session_id: Optional[str] = None
+        self.run_id: Optional[str] = None
         self.input_schema: Optional[Type[BaseModel]] = None
         self.output_schema: Optional[Type[BaseModel]] = None
 
@@ -116,6 +117,7 @@ class AgentClient:
             response_json = resp.json()
 
         self.session_id = response_json.get("session_id")
+        self.run_id = response_json.get("run_id")
         return self.output_schema(**response_json["data"])
 
     async def stream_agent(
@@ -144,6 +146,57 @@ class AgentClient:
                 async for line in response.aiter_lines():
                     if line.startswith("data: "):
                         yield line[len("data: ") :]
+
+    async def send_feedback(
+        self,
+        *,
+        run_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        vote: Optional[str] = None,
+        rating: Optional[int] = None,
+        comment: Optional[str] = None,
+        correction: Optional[str] = None,
+        tags: Optional[list[str]] = None,
+        client_key: Optional[str] = None,
+        source: Optional[str] = None,
+        author: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        attachments: Optional[list[dict[str, str]]] = None,
+    ) -> str:
+        """Report feedback on an answer through the server's ``/feedback``.
+
+        Without ``run_id`` or ``session_id`` the feedback is about the answer
+        :meth:`run_agent` returned last. The fields are those of
+        :class:`kavalai.feedback.FeedbackIn`; a field left ``None`` is not
+        sent. Returns the id of the recorded feedback.
+
+        Raises:
+            ValueError: Nothing names the answer — no run has completed yet.
+            httpx.HTTPStatusError: The server refused the report.
+        """
+        if run_id is None and session_id is None:
+            run_id = self.run_id
+        if run_id is None and session_id is None:
+            raise ValueError("no answer to rate: pass run_id or session_id")
+        fields = {
+            "run_id": run_id,
+            "session_id": session_id,
+            "vote": vote,
+            "rating": rating,
+            "comment": comment,
+            "correction": correction,
+            "tags": tags,
+            "client_key": client_key,
+            "source": source,
+            "author": author,
+            "metadata": metadata,
+            "attachments": attachments,
+        }
+        payload = {key: value for key, value in fields.items() if value is not None}
+        async with self._http_client() as client:
+            resp = await client.post(f"{self.base_url}/feedback", json=payload)
+            resp.raise_for_status()
+            return resp.json()["feedback_id"]
 
     async def _payload(self, data: BaseModel, external_id: Optional[str]) -> dict:
         """Build a request body, discovering the schemas on first use."""

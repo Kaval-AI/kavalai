@@ -61,6 +61,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from kavalai.agent_service import AgentService
 from kavalai.db import db_manager
+from kavalai.feedback import (
+    FeedbackError,
+    FeedbackIn,
+    FeedbackSettings,
+    FeedbackTargetNotFound,
+)
 from kavalai.rag import rag_service_from_uri
 from kavalai.settings import apply_normalizer_from_env, llm_parameters_from_env
 from kavalai.llm_clients.registry import register_rag_service
@@ -223,6 +229,40 @@ async def handle_agent_run(
     return state.session_id, state.output_data
 
 
+class FeedbackResponse(BaseModel):
+    """The answer to ``POST /feedback``: the id of the recorded feedback."""
+
+    feedback_id: UUID
+
+
+async def record_feedback(
+    agent_service: AgentService,
+    report: FeedbackIn,
+    *,
+    agent_name: Optional[str] = None,
+    settings: Optional[FeedbackSettings] = None,
+) -> FeedbackResponse:
+    """Record a feedback report, answering in HTTP terms.
+
+    The handler behind ``POST /feedback``, for a host that serves feedback
+    from a route of its own. A run or session that does not exist, or that
+    belongs to another agent than ``agent_name``, answers 404 — the same for
+    both, so the endpoint does not tell whether a run id exists elsewhere. A
+    refused attachment answers 422 with the reason.
+    """
+    try:
+        feedback_id = await agent_service.add_feedback(
+            report, agent_name=agent_name, settings=settings
+        )
+    except FeedbackTargetNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except FeedbackError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        )
+    return FeedbackResponse(feedback_id=feedback_id)
+
+
 def format_sse_event(event: WorkflowStreamEvent) -> str:
     """Render one WorkflowStreamEvent as an SSE frame."""
     return f"event: {event.type}\ndata: {event.model_dump_json(exclude_none=True)}\n\n"
@@ -333,6 +373,7 @@ def create_agent_router(
     auth_dependency: Optional[Callable] = None,
     *,
     event_filter: Optional[EventFilter] = None,
+    feedback: Optional[FeedbackSettings] = None,
 ) -> APIRouter:
     """Create a FastAPI router for a given workflow.
 
@@ -341,7 +382,9 @@ def create_agent_router(
 
     The router serves ``POST /run_agent`` (blocking) and ``POST /stream_agent``
     (SSE), both typed by the workflow's own input and output data types, plus
-    ``GET /workflow``, ``GET /liveness`` and ``GET /health``.
+    ``GET /workflow``, ``GET /liveness`` and ``GET /health``. When the engine
+    records into an agent database it also serves ``POST /feedback``, which
+    records what a person reported about an answer.
 
     Args:
         engine: The :class:`~kavalai.WorkflowEngine` instance to serve.
@@ -355,6 +398,10 @@ def create_agent_router(
             :func:`public_events` when the stream is served to people other
             than the operator. ``/run_agent`` returns only the output, so it
             is unaffected.
+        feedback: What ``POST /feedback`` accepts; by default
+            :class:`~kavalai.feedback.FeedbackSettings`, which takes votes,
+            ratings and comments but no attachments. ``enabled=False``
+            leaves the route out.
 
     Returns:
         An APIRouter instance with configured endpoints.
@@ -387,9 +434,11 @@ def create_agent_router(
     class InputType(AgentRequest[InputDataType]):
         pass
 
-    # Define the response body schema.
+    # Define the response body schema. ``run_id`` is what ``POST /feedback``
+    # names to rate this answer.
     class OutputType(BaseModel):
         session_id: Optional[UUID]
+        run_id: Optional[UUID] = None
         data: OutputDataType
 
     @router.post("/run_agent", response_model=OutputType)
@@ -398,14 +447,14 @@ def create_agent_router(
         _auth: Annotated[None, Depends(auth_dependency)],
     ) -> OutputType:
         """Execute the agent workflow with the provided input."""
-        session_id, data = await handle_agent_run(
-            engine=engine,
-            session_provider=session_provider,
+        state = await engine.run(
             input_data=input_data.data.model_dump(),
-            session_id=input_data.session_id,
+            session_id=str(input_data.session_id) if input_data.session_id else None,
             external_id=input_data.external_id,
         )
-        return OutputType(session_id=session_id, data=data)
+        return OutputType(
+            session_id=state.session_id, run_id=state.run_id, data=state.output_data
+        )
 
     @router.post("/stream_agent")
     async def stream_agent(
@@ -425,6 +474,28 @@ def create_agent_router(
             external_id=input_data.external_id,
         )
         return sse_response(events, event_filter=event_filter)
+
+    feedback = feedback or FeedbackSettings()
+    if feedback.enabled and engine.agent_service is not None:
+        agent_service = engine.agent_service
+
+        @router.post("/feedback", response_model=FeedbackResponse)
+        async def post_feedback(
+            report: FeedbackIn,
+            _auth: Annotated[None, Depends(auth_dependency)],
+        ) -> FeedbackResponse:
+            """Record what a person reported about an answer.
+
+            ``run_id`` is the run of the answer (``workflow_started`` carries
+            it), ``session_id`` a conversation as a whole. A report repeated
+            under the same ``client_key`` updates the earlier one.
+            """
+            return await record_feedback(
+                agent_service,
+                report,
+                agent_name=engine.graph.name,
+                settings=feedback,
+            )
 
     @router.get("/workflow")
     async def get_workflow(
@@ -470,6 +541,7 @@ def create_agent_app(
     auth_dependency: Optional[Callable] = None,
     *,
     event_filter: Optional[EventFilter] = None,
+    feedback: Optional[FeedbackSettings] = None,
 ) -> FastAPI:
     """Create a FastAPI application for a given workflow.
 
@@ -484,6 +556,8 @@ def create_agent_app(
         auth_dependency: An optional FastAPI dependency for authentication.
             If None, the default HTTP Basic Auth will be used.
         event_filter: Applied to the streamed events; see
+            :func:`create_agent_router`.
+        feedback: What ``POST /feedback`` accepts; see
             :func:`create_agent_router`.
 
     Returns:
@@ -518,6 +592,7 @@ def create_agent_app(
         session_provider=session_provider,
         auth_dependency=auth_dependency,
         event_filter=event_filter,
+        feedback=feedback,
     )
     app.include_router(router)
 
@@ -625,6 +700,8 @@ def create_app_from_env_conf(
       false). Needs the ``otel`` extra.
     - KAVALAI_AGENT_OTEL_CAPTURE_CONTENT: Attach each model call's request
       and response to its span (optional, default: false).
+    - KAVALAI_AGENT_FEEDBACK_ATTACHMENTS: Accept image attachments on
+      ``POST /feedback`` (optional, default: false).
 
     Args:
         workflow_path: Path to the workflow YAML file.
@@ -768,10 +845,14 @@ def create_app_from_env_conf(
         # providers once they are installed.
         configure_sdk(service_name=engine.graph.name)
 
+    attachments = env.bool("KAVALAI_AGENT_FEEDBACK_ATTACHMENTS", False)
+    logger.info(f"Feedback attachments: {'accepted' if attachments else 'refused'}")
+
     return create_agent_app(
         engine=engine,
         session_provider=session_provider,
         event_filter=public_events if public else None,
+        feedback=FeedbackSettings(attachments=attachments),
     )
 
 

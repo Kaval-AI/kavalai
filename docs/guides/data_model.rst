@@ -55,22 +55,27 @@ cached input tokens are billed differently enough that a figure derived from
 The agent runtime store
 =======================
 
-Six tables record execution. They form a strict hierarchy, with
-``model_call_stats`` attached loosely to the side::
+Six tables record execution and two record what people reported about it.
+They form a strict hierarchy, with ``model_call_stats`` attached loosely to the
+side::
 
     agents
       └── sessions                 (one conversation)
             ├── runs               (one workflow invocation)
             │     ├── tasks        (one node execution)
-            │     └── chat_messages
-            └── chat_messages
+            │     ├── chat_messages
+            │     └── feedback
+            ├── chat_messages
+            └── feedback           (a vote, rating or comment)
+                  └── feedback_attachments
 
     model_call_stats               (one provider call; agent, session, run by id)
 
 Deletion cascades down this hierarchy: removing an agent removes its sessions,
-and removing a session removes its runs, tasks and messages. ``tasks.agent_id``
-and ``chat_messages.run_id`` are nullable and use ``ON DELETE SET NULL``, so a
-partial deletion leaves the surviving rows readable rather than removing them.
+and removing a session removes its runs, tasks, messages and feedback.
+``tasks.agent_id`` and ``chat_messages.run_id`` are nullable and use
+``ON DELETE SET NULL``, so a partial deletion leaves the surviving rows
+readable rather than removing them.
 ``model_call_stats`` stands outside the hierarchy: it names its agent, session
 and run by id, without foreign keys, so removing a session leaves the record of
 what the conversation cost in place.
@@ -250,6 +255,32 @@ window, so the history a model receives is always contiguous.
 
 Two indexes serve its readers: ``(session_id, created_at)`` the history window
 and transcripts, ``(agent_id, created_at)`` figures per agent and date.
+
+``feedback`` and ``feedback_attachments``
+-----------------------------------------
+
+What a person reported about an answer (:class:`kavalai.db.Feedback`): a vote
+(``1`` up, ``-1`` down), a rating of one to five stars, a markdown
+``comment``, a ``correction`` stating what the answer should have been, the
+application's ``tags``, and the ``source``, ``author`` and ``metadata`` the
+application attaches. A row names its session and, when it rates one answer,
+its run; ``run_id`` is ``NULL`` for feedback on the conversation as a whole.
+Rows are written by the agent server's ``POST /feedback`` through
+:meth:`~kavalai.agent_service.AgentService.add_feedback`; see
+:doc:`feedback`.
+
+``(session_id, client_key)`` is unique. A report sent again under the same key
+updates its row instead of adding one, which is how a vote followed by a
+comment stays a single record and how a changed vote is counted once.
+
+``feedback_attachments`` (:class:`kavalai.db.FeedbackAttachment`) holds the
+images sent with a report, decoded, with the media type that was checked
+against their first bytes. Attachments are accepted only by a server
+configured to accept them.
+
+Both tables go with their session, run or agent through ``ON DELETE CASCADE``.
+Unlike a model call's token counts, nothing in them is a cost record: a comment
+or a screenshot is the conversation again, and is deleted with it.
 
 ``model_call_stats``
 --------------------

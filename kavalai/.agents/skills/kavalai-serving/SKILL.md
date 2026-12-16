@@ -104,6 +104,27 @@ counts and error types — no prompt or answer — unless
 the opposite default from the task logger. A host with OpenTelemetry already
 configured passes `telemetry=OtelTelemetry()` and sets neither variable.
 
+**Feedback goes to the agent server, never to the backoffice.** The backoffice
+reads a project's database read-only, so `POST /feedback` on the agent server
+is where a chat UI reports a thumb, a 1–5 rating or a comment. It is mounted
+whenever the engine has an `AgentService`, behind the same auth as
+`/stream_agent`:
+
+```json
+{"run_id": "…", "client_key": "answer-1", "vote": "up", "rating": 4,
+ "comment": "markdown", "correction": "what it should have said",
+ "tags": ["wrong-price"], "source": "qa-tool", "author": "opaque-user-id"}
+```
+
+`run_id` comes from the `workflow_started` event (or the `run_id` of a
+`/run_agent` response); `session_id` instead rates the whole conversation. A
+report repeated under the same `client_key` **updates** the earlier one — send
+the vote, then later the comment, under one key. An unknown run, or another
+agent's, answers 404. Attachments (`"attachments": [{"data_url":
+"data:image/png;base64,…"}]`) are refused unless
+`create_agent_router(..., feedback=FeedbackSettings(attachments=True))` or
+`KAVALAI_AGENT_FEEDBACK_ATTACHMENTS=true`.
+
 ## Calling it from Python
 
 ```python

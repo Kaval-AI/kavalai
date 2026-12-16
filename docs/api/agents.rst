@@ -28,6 +28,11 @@ Agent service & persistence
 
 .. automodule:: kavalai.backoffice.sessions
 
+Feedback
+--------
+
+.. automodule:: kavalai.feedback
+
 Database models
 ---------------
 

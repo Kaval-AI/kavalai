@@ -91,6 +91,8 @@ def agent_server(requests=None, run_response=None):
             return httpx.Response(200, json=OPENAPI_SPEC)
         if request.url.path == "/run_agent":
             return httpx.Response(200, json=run_response)
+        if request.url.path == "/feedback":
+            return httpx.Response(200, json={"feedback_id": "fb-1"})
         if request.url.path == "/stream_agent":
             return httpx.Response(
                 200, text=SSE_BODY, headers={"content-type": "text/event-stream"}
@@ -222,3 +224,54 @@ async def test_server_errors_are_raised():
 
     with pytest.raises(httpx.HTTPStatusError):
         await client.run_agent(MockInput(user_message="Hi"))
+
+
+@pytest.mark.asyncio
+async def test_send_feedback_rates_the_last_answer():
+    requests = []
+    client = make_client(
+        agent_server(
+            requests,
+            run_response={
+                "session_id": "test-session",
+                "run_id": "run-7",
+                "data": {"agent_response": "Hello world"},
+            },
+        )
+    )
+    client.input_schema = MockInput
+    client.output_schema = MockOutput
+    await client.run_agent(MockInput(user_message="Hi"))
+    assert client.run_id == "run-7"
+
+    feedback_id = await client.send_feedback(
+        vote="down", comment="Wrong", client_key="k", tags=["price"]
+    )
+
+    assert feedback_id == "fb-1"
+    assert requests[-1].url.path == "/feedback"
+    assert json.loads(requests[-1].content) == {
+        "run_id": "run-7",
+        "vote": "down",
+        "comment": "Wrong",
+        "client_key": "k",
+        "tags": ["price"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_send_feedback_on_a_named_session():
+    requests = []
+    client = make_client(agent_server(requests))
+
+    await client.send_feedback(session_id="s-1", rating=5)
+
+    assert json.loads(requests[-1].content) == {"session_id": "s-1", "rating": 5}
+
+
+@pytest.mark.asyncio
+async def test_send_feedback_needs_an_answer_to_rate():
+    client = make_client(agent_server())
+
+    with pytest.raises(ValueError, match="no answer to rate"):
+        await client.send_feedback(vote="up")

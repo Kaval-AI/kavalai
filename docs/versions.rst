@@ -19,6 +19,14 @@ Google OAuth. One backoffice migration.
 Added
 ^^^^^
 
+* **Feedback.** An agent server records what people report about its answers
+  — a vote, one to five stars, a markdown comment, a correction, tags and,
+  when enabled, screenshots — through ``POST /feedback``, into the new
+  ``feedback`` and ``feedback_attachments`` tables of the agent database. A
+  report repeated under one ``client_key`` updates the earlier one.
+  ``/run_agent`` answers with the ``run_id`` to rate, and
+  ``AgentClient.send_feedback`` sends a report from Python. See
+  :doc:`guides/feedback`.
 * **Evaluation of variants, with measurements.** An evaluator grades a
   *target*: an agent server as before, a workflow engine in-process
   (``EngineTarget``), or a class of your own. ``run_experiment`` runs a suite
@@ -175,6 +183,9 @@ Fixed
 Upgrading
 ^^^^^^^^^
 
+* Run ``python -m kavalai.migrate_db agents`` (revision 0007 adds the
+  ``feedback`` and ``feedback_attachments`` tables). A browser store is
+  recreated, since ``SQLITE_SCHEMA_VERSION`` is now 7.
 * Run ``python -m kavalai.migrate_db backoffice`` (revision 0005 adds
   ``users.password_hash``). Existing users keep signing in through Google
   until they are given a password.

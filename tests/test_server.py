@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import json
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +11,9 @@ from fastapi.security import HTTPBasicCredentials
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import kavalai.server as server_module
+from kavalai.agent_service import AgentService
+from kavalai.db import DatabaseManager
+from kavalai.feedback import FeedbackSettings
 from kavalai.settings import LLM_PARAMETER_VARIABLES
 from kavalai.server import (
     create_agent_app,
@@ -776,3 +781,163 @@ def test_opentelemetry_content_capture_is_off_unless_asked(
     app = create_app_from_env_conf()
 
     assert app.state.engine.telemetry.capture_content is False
+
+
+# POST /feedback
+
+PNG_URL = (
+    "data:image/png;base64,"
+    + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8).decode()
+)
+
+
+@pytest.fixture
+def feedback_app(tmp_path):
+    """Serve the workflow over a SQLite agent database; yield a client factory.
+
+    The app records through the async engine; ``reader`` reads the same file
+    through the synchronous one, outside the app's event loop.
+    """
+    path = str(tmp_path / "agents.db")
+    reader = AgentService(
+        DatabaseManager().get_sqlite_compat_sessionmaker(db_path=path)
+    )
+    opened = []
+
+    def build(feedback=None, auth_dependency=lambda: None):
+        service = AgentService(DatabaseManager().get_sqlite_sessionmaker(db_path=path))
+        engine = WorkflowEngine.from_yaml(
+            YAML, client_factory=_factory, agent_service=service
+        )
+        app = create_agent_app(
+            engine=engine, auth_dependency=auth_dependency, feedback=feedback
+        )
+        client = TestClient(app)
+        client.__enter__()
+        opened.append(client)
+        return client, reader
+
+    yield build
+    for client in opened:
+        client.__exit__(None, None, None)
+
+
+def test_run_agent_returns_the_run_id_to_rate(feedback_app):
+    client, _ = feedback_app()
+
+    body = client.post("/run_agent", json={"data": {"user_message": "hi"}}).json()
+
+    assert body["run_id"] and body["session_id"]
+
+
+def test_feedback_is_recorded_on_the_run(feedback_app):
+    client, service = feedback_app()
+    run_id = client.post("/run_agent", json={"data": {"user_message": "hi"}}).json()[
+        "run_id"
+    ]
+
+    resp = client.post(
+        "/feedback", json={"run_id": run_id, "vote": "down", "comment": "No"}
+    )
+
+    assert resp.status_code == 200
+    page = asyncio.run(service.list_feedback())
+    assert [(str(r.run_id), r.vote, r.comment) for r in page.items] == [
+        (run_id, "down", "No")
+    ]
+    assert page.items[0].id == UUID(resp.json()["feedback_id"])
+
+
+def test_feedback_on_an_unknown_run_is_not_found(feedback_app):
+    client, _ = feedback_app()
+
+    resp = client.post("/feedback", json={"run_id": str(uuid4()), "vote": "up"})
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "no such run"
+
+
+def test_an_invalid_report_is_refused(feedback_app):
+    client, _ = feedback_app()
+
+    assert client.post("/feedback", json={"vote": "up"}).status_code == 422
+    resp = client.post("/feedback", json={"run_id": str(uuid4()), "rating": 9})
+    assert resp.status_code == 422
+
+
+def test_attachments_are_refused_by_default(feedback_app):
+    client, _ = feedback_app()
+    run_id = client.post("/run_agent", json={"data": {"user_message": "hi"}}).json()[
+        "run_id"
+    ]
+
+    resp = client.post(
+        "/feedback",
+        json={"run_id": run_id, "attachments": [{"data_url": PNG_URL}]},
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "attachments are not accepted here"
+
+
+def test_attachments_are_accepted_when_enabled(feedback_app):
+    client, service = feedback_app(FeedbackSettings(attachments=True))
+    run_id = client.post("/run_agent", json={"data": {"user_message": "hi"}}).json()[
+        "run_id"
+    ]
+
+    resp = client.post(
+        "/feedback",
+        json={"run_id": run_id, "attachments": [{"data_url": PNG_URL}]},
+    )
+
+    assert resp.status_code == 200
+    (record,) = asyncio.run(service.list_feedback()).items
+    assert [a.media_type for a in record.attachments] == ["image/png"]
+
+
+def test_feedback_can_be_switched_off(feedback_app):
+    client, _ = feedback_app(FeedbackSettings(enabled=False))
+
+    resp = client.post("/feedback", json={"run_id": str(uuid4()), "vote": "up"})
+
+    assert resp.status_code == 404
+    assert "/feedback" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_feedback_needs_an_agent_database():
+    client = make_client_app()
+
+    assert "/feedback" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_feedback_is_behind_the_same_auth(feedback_app, monkeypatch):
+    monkeypatch.setenv("KAVALAI_AGENT_BASIC_AUTH_USER", "user")
+    monkeypatch.setenv("KAVALAI_AGENT_BASIC_AUTH_PASSWORD", "pass")
+    client, _ = feedback_app(auth_dependency=None)
+
+    resp = client.post("/feedback", json={"run_id": str(uuid4()), "vote": "up"})
+
+    assert resp.status_code == 401
+
+
+def test_create_app_from_env_conf_accepts_attachments_when_asked(
+    env_configured_agent, monkeypatch
+):
+    captured = _capture_create_agent_app(monkeypatch)
+    monkeypatch.setenv("KAVALAI_AGENT_FEEDBACK_ATTACHMENTS", "true")
+
+    create_app_from_env_conf()
+
+    assert captured["feedback"].attachments is True
+
+
+def test_create_app_from_env_conf_refuses_attachments_by_default(
+    env_configured_agent, monkeypatch
+):
+    captured = _capture_create_agent_app(monkeypatch)
+    monkeypatch.delenv("KAVALAI_AGENT_FEEDBACK_ATTACHMENTS", raising=False)
+
+    create_app_from_env_conf()
+
+    assert captured["feedback"].attachments is False

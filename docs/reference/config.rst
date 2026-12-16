@@ -181,6 +181,10 @@ Agent server
      - Attach each model call's request and response to its span. Default
        ``false``: the request is the whole prompt, and the endpoint is
        commonly a third party's.
+   * - ``KAVALAI_AGENT_FEEDBACK_ATTACHMENTS``
+     - Accept image attachments on ``POST /feedback``. Default ``false``:
+       anyone who reaches the chat could otherwise store images in the agent
+       database. See :doc:`../guides/feedback`.
    * - ``OTEL_EXPORTER_OTLP_ENDPOINT``, ``OTEL_EXPORTER_OTLP_HEADERS``
      - Read by the OpenTelemetry SDK, not by Kaval.AI: where the exporters
        send, and the headers they send. The per-signal forms
