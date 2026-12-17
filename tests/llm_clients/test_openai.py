@@ -372,7 +372,7 @@ async def test_openai_structured_output_against_the_real_api():
     an unsupported parameter fails with the provider's own error.
     """
     params = LlmClientParameters(reasoning_effort="low", timeout_seconds=60.0)
-    client = OpenAIClient(model="gpt-5-mini", llm_client_parameters=params)
+    client = OpenAIClient(model="gpt-5.6-luna", llm_client_parameters=params)
     chat_history = ChatHistory(
         messages=[
             ChatMessage(
@@ -399,7 +399,7 @@ openai_key = pytest.mark.skipif(
 
 def real_client(stats, **parameters):
     return OpenAIClient(
-        model="gpt-5-mini",
+        model="gpt-5.6-luna",
         llm_client_parameters=LlmClientParameters(timeout_seconds=60.0, **parameters),
         model_stats_receiver=stats,
     )
@@ -416,9 +416,9 @@ async def test_openai_structured_answer_within_a_generous_cap():
 @pytest.mark.integration
 @openai_key
 async def test_openai_structured_answer_over_the_cap_raises():
-    """``minimal`` effort, so the cap is spent on visible (partial) JSON."""
+    """``none`` effort, so the cap is spent on visible (partial) JSON."""
     stats = StatsCollector()
-    client = real_client(stats, reasoning_effort="minimal", max_output_tokens=40)
+    client = real_client(stats, reasoning_effort="none", max_output_tokens=40)
     error = await structured_answer_over_the_cap_raises(client, stats, cap=40)
     assert error.reason == "max_output_tokens"
 
@@ -427,7 +427,7 @@ async def test_openai_structured_answer_over_the_cap_raises():
 @openai_key
 async def test_openai_streamed_text_over_the_cap_raises():
     stats = StatsCollector()
-    client = real_client(stats, reasoning_effort="minimal", max_output_tokens=40)
+    client = real_client(stats, reasoning_effort="none", max_output_tokens=40)
     await streamed_text_over_the_cap_raises(client, stats, cap=40)
 
 
