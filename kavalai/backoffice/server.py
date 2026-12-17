@@ -58,6 +58,7 @@ from kavalai.backoffice import providers as provider_keys
 from kavalai.backoffice import sessions as agent_sessions
 from kavalai.backoffice.db import is_member, is_owner
 from kavalai.backoffice.embedding_projector import train_pca
+from kavalai.backoffice.schema_status import SchemaStatus, agent_schema_status
 from kavalai.backoffice.secrets import SecretBox, secret_box_from_env
 from kavalai.backoffice.users import (
     hash_password,
@@ -161,12 +162,25 @@ async def get_project_session(project: db.Project):
     except HTTPException:
         # Let intentional API errors from inside the block propagate unchanged.
         raise
-    except SQLAlchemyError as e:
+    except (SQLAlchemyError, OSError) as e:
         logger.error(f"Failed to connect to project database for {project.name}: {e}")
+        outdated = await outdated_schema(project)
+        if outdated is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=outdated)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Database is not connected for project '{project.name}'. Please check your database settings.",
         )
+
+
+async def outdated_schema(project: db.Project) -> str | None:
+    """What to do when a query failed because the project's database is not at
+    the backoffice's revision, or ``None`` when that is not the reason."""
+    try:
+        async with project_sessionmaker(project)() as session:
+            return (await agent_schema_status(session)).message
+    except (SQLAlchemyError, OSError):
+        return None
 
 
 oauth = OAuth()
@@ -1483,6 +1497,16 @@ async def projects_test_connection(
 
     service = ProjectService(db.AsyncBackofficeSession)
     return await service.test_connection(project)
+
+
+@app.get("/projects/{project_id}/schema-status", response_model=SchemaStatus)
+async def projects_schema_status(project_id: UUID, request: Request):
+    """Whether the project's agent database is at the revision this backoffice
+    reads, and the command that brings it there. Any member may ask."""
+    assert_logged_in(request)
+    project = await get_project_and_assert_access(request, project_id)
+    async with get_project_session(project) as session:
+        return await agent_schema_status(session)
 
 
 @app.get("/projects/{project_id}/members")

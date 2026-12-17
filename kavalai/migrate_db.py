@@ -46,6 +46,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from alembic import command
+from alembic.script import ScriptDirectory
 from alembic.config import Config
 from loguru import logger
 from sqlalchemy import Connection, Engine, create_engine, text
@@ -61,6 +62,19 @@ MIGRATION_SETS = {
     "agents": os.path.join(MIGRATIONS_PATH, "agents"),
     "backoffice": os.path.join(MIGRATIONS_PATH, "backoffice"),
 }
+
+
+def revisions(set_name: str) -> list[str]:
+    """The revision ids of a migration set, oldest first; the last is its head."""
+    if set_name not in MIGRATION_SETS:
+        raise ValueError(
+            f"Unknown migration set {set_name!r}; expected one of "
+            f"{sorted(MIGRATION_SETS)}"
+        )
+    config = Config()
+    config.set_main_option("script_location", MIGRATION_SETS[set_name])
+    script = ScriptDirectory.from_config(config)
+    return [revision.revision for revision in script.walk_revisions()][::-1]
 
 
 def migrate(

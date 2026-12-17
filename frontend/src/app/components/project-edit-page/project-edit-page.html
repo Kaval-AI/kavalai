@@ -153,6 +153,9 @@
 
       @if (testResult(); as result) {
         <ui-alert [tone]="result.ok ? 'success' : 'error'" data-testid="test-result">{{ result.message }}</ui-alert>
+        @if (result.warning) {
+          <ui-alert tone="warning" data-testid="test-schema-warning">{{ result.warning }}</ui-alert>
+        }
       }
       @if (dbError()) {
         <ui-alert data-testid="database-error">{{ dbError() }}</ui-alert>

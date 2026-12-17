@@ -36,3 +36,14 @@ export interface Project {
   updated_at?: string;
   role?: 'owner' | 'viewer';
 }
+
+/**
+ * Whether a project's agent database is at the revision the backoffice
+ * reads. `message` says what to do, and is `null` when the two agree.
+ */
+export interface SchemaStatus {
+  state: 'current' | 'behind' | 'ahead' | 'unmigrated';
+  revision: string | null;
+  expected: string;
+  message: string | null;
+}

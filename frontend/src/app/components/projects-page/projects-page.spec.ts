@@ -100,7 +100,8 @@ describe('ProjectsPage', () => {
   }
 
   beforeEach(async () => {
-    projects = jasmine.createSpyObj<ProjectService>('ProjectService', ['getAll', 'revealPassword']);
+    projects = jasmine.createSpyObj<ProjectService>('ProjectService', ['getAll', 'revealPassword', 'getSchemaStatus']);
+    projects.getSchemaStatus.and.returnValue(of({ state: 'current', revision: '0007', expected: '0007', message: null }));
     agents = jasmine.createSpyObj<AgentService>('AgentService', ['getSummaryStats', 'getDailyStats']);
     agents.getSummaryStats.and.returnValue(of(SUMMARY));
     agents.getDailyStats.and.returnValue(of(daily()));
@@ -126,6 +127,26 @@ describe('ProjectsPage', () => {
     it('shows a spinner while the projects load', async () => {
       await render('owner', NEVER);
       expect(query('loading')).not.toBeNull();
+    });
+
+    it('warns when the agent database is not at the backoffice’s revision', async () => {
+      projects.getSchemaStatus.and.returnValue(
+        of({ state: 'behind', revision: '0005', expected: '0007', message: 'Run python -m kavalai.migrate_db agents.' })
+      );
+      await render('owner');
+      expect(projects.getSchemaStatus).toHaveBeenCalledWith('p1');
+      expect(text('schema-warning')).toContain('python -m kavalai.migrate_db agents');
+    });
+
+    it('shows no schema warning when the database is current', async () => {
+      await render('owner');
+      expect(query('schema-warning')).toBeNull();
+    });
+
+    it('shows no schema warning when the check fails', async () => {
+      projects.getSchemaStatus.and.returnValue(throwError(() => httpError(503, 'down')));
+      await render('owner');
+      expect(query('schema-warning')).toBeNull();
     });
 
     it('shows the server’s reason and loads again on Retry', async () => {

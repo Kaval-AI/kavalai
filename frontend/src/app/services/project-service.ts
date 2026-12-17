@@ -18,7 +18,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, Subject } from 'rxjs';
 import { tap } from 'rxjs/operators';
-import { Project } from '../models/project';
+import { Project, SchemaStatus } from '../models/project';
 
 @Injectable({
   providedIn: 'root',
@@ -59,8 +59,19 @@ export class ProjectService {
       .pipe(tap(() => this.changed.next()));
   }
 
-  testConnection(projectId: string, data: any = {}): Observable<{status: string, message?: string}> {
-    return this.http.post<{status: string, message?: string}>(`/api/projects/test-connection/${projectId}`, data);
+  testConnection(
+    projectId: string,
+    data: any = {}
+  ): Observable<{ status: string; message?: string; schema?: SchemaStatus }> {
+    return this.http.post<{ status: string; message?: string; schema?: SchemaStatus }>(
+      `/api/projects/test-connection/${projectId}`,
+      data
+    );
+  }
+
+  /** Whether the project's agent database is at the revision the backoffice reads. */
+  getSchemaStatus(projectId: string): Observable<SchemaStatus> {
+    return this.http.get<SchemaStatus>(`/api/projects/${projectId}/schema-status`);
   }
 
   /** The stored database password; administrators only, and logged by the server. */

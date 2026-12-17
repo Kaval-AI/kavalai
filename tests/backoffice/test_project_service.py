@@ -160,7 +160,8 @@ async def test_connection_test_on_a_sqlite_project(tmp_path):
 
     result = await service.test_connection(_sqlite_project(path))
 
-    assert result == {"status": "success", "message": "Connection successful"}
+    assert (result["status"], result["message"]) == ("success", "Connection successful")
+    assert result["schema"]["state"] == "current"
 
 
 @pytest.mark.asyncio

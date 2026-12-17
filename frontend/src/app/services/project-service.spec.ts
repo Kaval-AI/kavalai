@@ -130,6 +130,14 @@ describe('ProjectService', () => {
     remove.flush({});
   });
 
+  it('asks for the schema status of a project', () => {
+    const status = { state: 'behind' as const, revision: '0005', expected: '0007', message: 'Run it' };
+    service.getSchemaStatus('p1').subscribe((res) => expect(res).toEqual(status));
+    const req = httpMock.expectOne('/api/projects/p1/schema-status');
+    expect(req.request.method).toBe('GET');
+    req.flush(status);
+  });
+
   it('should test connection', () => {
     const mockRes = { status: 'success' };
     service.testConnection('1').subscribe(res => {

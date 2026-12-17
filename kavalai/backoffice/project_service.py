@@ -22,6 +22,7 @@ from sqlalchemy import func, select, text, update as sa_update, delete as sa_del
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kavalai.backoffice import db
+from kavalai.backoffice.schema_status import agent_schema_status
 from kavalai.crud import insert, update, delete
 from kavalai.db import build_db_uri, db_manager
 
@@ -284,7 +285,7 @@ class ProjectService:
             # every project-scoped request answers 403.
             await self._clear_active_project(session, project_id, user_id)
 
-    async def test_connection(self, project: db.Project) -> Dict[str, str]:
+    async def test_connection(self, project: db.Project) -> Dict[str, Any]:
         try:
             logger.info(
                 f"Testing connection to project database: "
@@ -293,7 +294,12 @@ class ProjectService:
             project_session_maker = project_sessionmaker(project)
             async with project_session_maker() as project_session:
                 await project_session.execute(text("SELECT 1"))
-            return {"status": "success", "message": "Connection successful"}
+                schema = await agent_schema_status(project_session)
+            return {
+                "status": "success",
+                "message": "Connection successful",
+                "schema": schema.model_dump(),
+            }
         except Exception as e:
             logger.error(f"Failed to connect to project database: {e}")
             raise HTTPException(

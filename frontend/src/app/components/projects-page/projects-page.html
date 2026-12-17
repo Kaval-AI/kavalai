@@ -25,6 +25,10 @@
     </a>
   </ui-page-header>
 
+  @if (schemaWarning()) {
+    <ui-alert tone="warning" data-testid="schema-warning">{{ schemaWarning() }}</ui-alert>
+  }
+
   @if (statsLoading()) {
     <ui-card title="Activity" icon="fa-chart-column">
       <ui-loading label="Reading the project's database" data-testid="stats-loading" />

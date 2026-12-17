@@ -407,6 +407,21 @@ describe('ProjectEditPage', () => {
       await settle(fixture);
       expect(text('test-result')).toBe('Connection successful');
       expect(query('test-result')!.getAttribute('tone')).toBe('success');
+      expect(query('test-schema-warning')).toBeNull();
+    });
+
+    it('warns when the database answers but is not at the backoffice’s revision', async () => {
+      projects.testConnection.and.returnValue(
+        of({
+          status: 'success',
+          message: 'Connection successful',
+          schema: { state: 'behind', revision: '0005', expected: '0007', message: 'This database is at revision 0005.' },
+        })
+      );
+      await render();
+      await click('test-connection');
+      expect(text('test-result')).toBe('Connection successful');
+      expect(text('test-schema-warning')).toContain('revision 0005');
     });
 
     it('shows the database’s error when the test fails', async () => {

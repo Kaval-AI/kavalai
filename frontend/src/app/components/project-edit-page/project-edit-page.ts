@@ -74,6 +74,8 @@ function notBlank(control: AbstractControl): ValidationErrors | null {
 export interface ConnectionResult {
   ok: boolean;
   message: string;
+  /** What to do when the database is not at the backoffice's revision. */
+  warning?: string;
 }
 
 /**
@@ -375,7 +377,7 @@ export class ProjectEditPage implements OnInit {
    * the saved settings.
    */
   testConnection(): void {
-    let request: Observable<{ status: string; message?: string }>;
+    let request: ReturnType<ProjectService['testConnection']>;
     if (this.creating) {
       this.db.markAllAsTouched();
       if (this.db.invalid) return;
@@ -393,6 +395,7 @@ export class ProjectEditPage implements OnInit {
         this.testResult.set({
           ok,
           message: res.message || (ok ? 'The connection works.' : 'The connection failed.'),
+          warning: res.schema?.message ?? '',
         });
       },
       error: (err) => {

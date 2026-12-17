@@ -192,6 +192,9 @@ export class ProjectsPage implements OnInit {
   readonly hasProjects = signal(false);
   private activeId = '';
 
+  /** What to do when the agent database is not at the backoffice's revision. */
+  readonly schemaWarning = signal('');
+
   readonly statsLoading = signal(false);
   readonly statsError = signal('');
   readonly summary = signal<SummaryStats | null>(null);
@@ -308,11 +311,24 @@ export class ProjectsPage implements OnInit {
     this.daily.set(null);
     this.feedback.set(null);
     this.analysis.set(null);
+    this.schemaWarning.set('');
     if (project) {
+      this.loadSchemaStatus();
       this.loadStats();
       this.loadFeedback();
       this.loadAnalysis();
     }
+  }
+
+  /**
+   * Whether the agent database is at the backoffice's revision. A failure is
+   * not shown: a database that cannot be read is reported by the figures.
+   */
+  private loadSchemaStatus(): void {
+    this.projectService.getSchemaStatus(this.project()!.id).subscribe({
+      next: (status) => this.schemaWarning.set(status.message ?? ''),
+      error: () => this.schemaWarning.set(''),
+    });
   }
 
   /** The figures and the per-day statistics, read from the project's agent database. */

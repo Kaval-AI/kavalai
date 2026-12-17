@@ -35,6 +35,12 @@ Added
   lease per project, into the backoffice database's ``session_assessments``;
   the agent database is only read. The conversation list filters by
   sentiment, outcome and issue. See :doc:`guides/feedback`.
+* **Schema check of agent databases.** The backoffice compares the revision
+  recorded in a project's agent database with the newest it ships
+  (``GET /projects/{id}/schema-status``) and names the command to run when
+  they differ: on the Overview, beneath **Test connection**, and — as a
+  ``409`` — in place of the database error of a page whose table is missing.
+  ``kavalai.migrate_db.revisions`` lists a migration set's revisions.
 * **Model-provider keys in the backoffice.** A project's owner may store an
   API key per provider, for the model calls the backoffice makes itself; a
   project without one uses the backoffice's environment. Keys are encrypted

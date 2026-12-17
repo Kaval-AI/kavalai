@@ -347,6 +347,15 @@ other. Beneath the charts,
 the **Connection strings** card gives the agent database's URI in the forms an
 agent server and a client library take, with the password masked.
 
+The backoffice reads an agent database and does not migrate it: the database
+belongs to the deployment that runs the agent server. It therefore compares
+the revision recorded in the database with the newest one it ships, and when
+they differ the **Overview** opens with a warning that names both and the
+command to run — ``python -m kavalai.migrate_db agents`` for a database that
+is behind, an upgrade of the backoffice for one that is ahead. **Test
+connection** reports the same beneath its result, and a page whose query
+fails for that reason shows the warning in place of a database error.
+
 The selected project follows the user across pages, and is stored as
 ``active_project_id``. If the project is later deleted, or the membership
 revoked, that value is re-resolved on the next page load rather than left to
