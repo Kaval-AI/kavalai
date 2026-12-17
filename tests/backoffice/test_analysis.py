@@ -257,6 +257,35 @@ async def test_a_session_is_judged_and_stored(backoffice_db, agents):
     assert await analysis.assessments_for(backoffice_db, project.id, []) == {}
 
 
+async def test_no_connection_is_held_through_the_model_call(backoffice_db, agents):
+    """A project's engine has a pool of one: a connection held while the
+    judge answers would make every page of the project wait for it."""
+    project = await _project(backoffice_db, agents["path"])
+    project_id = project.id
+    held = []
+
+    async with agents["maker"]() as project_db:
+
+        def reply(messages, response_model):
+            held.append((project_db.in_transaction(), backoffice_db.in_transaction()))
+            return verdict(turn=1)
+
+        scripted = ScriptedLlmClient(reply)
+        await analysis.analyse_session(
+            backoffice_db,
+            project_db,
+            project_id,
+            agents["rated"].id,
+            settings(),
+            box=None,
+            client_factory=lambda model, parameters, stats, options: scripted(
+                model, parameters, stats
+            ),
+        )
+
+    assert held == [(False, False)]
+
+
 async def test_an_issue_in_an_unknown_turn_has_no_run(backoffice_db, agents):
     project = await _project(backoffice_db, agents["path"])
     async with agents["maker"]() as project_db:

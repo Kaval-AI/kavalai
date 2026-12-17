@@ -126,7 +126,7 @@ export class AnalysisSettingsCard implements OnChanges {
       return 'Choose a model before switching the analysis on.';
     }
     if (!control.touched || control.valid) return '';
-    if (control.hasError('modelName')) return 'Name the model as provider/model, e.g. openai/gpt-5-mini.';
+    if (control.hasError('modelName')) return 'Name the model as provider/model, e.g. openai/gpt-5.6-luna.';
     if (control.hasError('maxlength')) return 'At most 4000 characters.';
     if (control.hasError('required')) return 'A number is required.';
     return 'The number is out of range.';

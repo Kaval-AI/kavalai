@@ -83,7 +83,7 @@ IssueKind = Literal[
     "frustration",
     "other",
 ]
-ReasoningEffort = Literal["minimal", "low", "medium", "high"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 SENTIMENTS: tuple[str, ...] = Sentiment.__args__
 OUTCOMES: tuple[str, ...] = Outcome.__args__
@@ -200,7 +200,7 @@ class AnalysisSettingsIn(BaseModel):
         provider, separator, name = value.partition("/")
         if not separator or not provider or not name:
             raise ValueError(
-                "the model is named provider/model, e.g. openai/gpt-5-mini"
+                "the model is named provider/model, e.g. openai/gpt-5.6-luna"
             )
         if registry.llm_providers.lookup(value) is None:
             known = ", ".join(registry.registered_llm_providers())
@@ -577,6 +577,13 @@ async def analyse_session(
         tokens,
         options,
     )
+    agent_id = session.agent_id
+    created_at = _utc(session.created_at)
+    active_until = _utc(session.updated_at)
+    # A model call takes seconds to minutes. Holding a connection through it
+    # starves the pages: a project's engine has a pool of one.
+    await project_db.rollback()
+    await bo.commit()
     verdict = await judge(client, transcript, settings.instructions)
 
     row = (
@@ -590,8 +597,8 @@ async def analyse_session(
     if row is None:
         row = SessionAssessment(project_id=project_id, session_id=session_id)
         bo.add(row)
-    row.agent_id = session.agent_id
-    row.session_created_at = _utc(session.created_at)
+    row.agent_id = agent_id
+    row.session_created_at = created_at
     row.sentiment = verdict.sentiment
     row.score = max(-1.0, min(1.0, verdict.score))
     row.outcome = verdict.outcome
@@ -609,7 +616,7 @@ async def analyse_session(
     row.model = settings.model
     row.reasoning_effort = settings.reasoning_effort
     row.prompt_version = PROMPT_VERSION
-    row.analysed_until = _utc(session.updated_at)
+    row.analysed_until = active_until
     row.prompt_tokens = tokens.prompt_tokens
     row.completion_tokens = tokens.completion_tokens
     # Set even when nothing else changed, so a repeat counts towards the daily limit.

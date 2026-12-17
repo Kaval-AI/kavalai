@@ -219,7 +219,7 @@ describe('AnalysisSettingsCard', () => {
     await type('analysis-per-pass', '');
     await type('analysis-instructions', 'x'.repeat(4001));
     await save();
-    expect(el.textContent).toContain('Name the model as provider/model, e.g. openai/gpt-5-mini.');
+    expect(el.textContent).toContain('Name the model as provider/model, e.g. openai/gpt-5.6-luna.');
     expect(el.textContent).toContain('The number is out of range.');
     expect(el.textContent).toContain('A number is required.');
     expect(el.textContent).toContain('At most 4000 characters.');

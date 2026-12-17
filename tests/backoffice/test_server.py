@@ -1829,10 +1829,13 @@ async def test_analysis_settings_are_read_by_members_and_saved_by_owners(
     assert read.status_code == 200
     assert read.json()["settings"]["enabled"] is False
     assert read.json()["choices"]["reasoning_efforts"] == [
+        "none",
         "minimal",
         "low",
         "medium",
         "high",
+        "xhigh",
+        "max",
     ]
     assert refused.status_code == 403
     assert saved.status_code == 200

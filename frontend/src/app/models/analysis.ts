@@ -58,7 +58,7 @@ export interface SessionAssessment {
 /** The analysis settings an owner saves (`PUT /projects/{id}/analysis`). */
 export interface AnalysisSettings {
   enabled: boolean;
-  /** `provider/model`, e.g. `openai/gpt-5-mini`; required to switch it on. */
+  /** `provider/model`, e.g. `openai/gpt-5.6-luna`; required to switch it on. */
   model: string | null;
   /** `null` leaves the provider's default. */
   reasoning_effort: string | null;
