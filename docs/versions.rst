@@ -114,6 +114,23 @@ Added
   are declared for type checkers, so a misspelt import from ``kavalai`` is an
   error rather than ``Any``.
 
+* **Answer cache.** A run may store its output and a later run with the
+  same input be served it without executing: ``use_cache`` and
+  ``store_cache`` on ``WorkflowEngine.run`` / ``run_stream``, both off by
+  default, with ``cache_ttl``, ``cache_scope`` (the run's ``external_id``
+  unless named, or ``GLOBAL_SCOPE``) and ``cache_key``. A served run is
+  recorded as a run of its own, marked ``cached`` on ``WorkflowState``, on
+  the ``workflow_completed`` event, in the ``/run_agent`` response and in
+  ``runs.cached``, with ``runs.cache_source_run_id`` naming the run that
+  computed the answer. Answers are kept in the agent database's new
+  ``cached_answers`` table, in a ``MemoryAnswerCache``, or in a store of the
+  host's own (``BaseAnswerCache``, ``register_answer_cache``;
+  ``kavalai.testing.check_answer_cache`` checks one). An agent server
+  accepts the arguments as request fields only when built with
+  ``cache_controls=True``; ``KAVALAI_AGENT_ANSWER_CACHE``,
+  ``KAVALAI_AGENT_CACHE_TTL_SECONDS`` and ``KAVALAI_AGENT_CACHE_CONTROLS``
+  configure the bundled one. The backoffice marks a served run **Served from
+  cache** and filters conversations by it. See :doc:`guides/caching`.
 * **Prompt caching has one setting.** ``prompt_cache`` on
   :class:`~kavalai.LlmClientParameters` — ``short``, ``long`` or ``none`` —
   is set like ``reasoning_effort``: in a node's or a graph's ``llm_kwargs``,
@@ -122,7 +139,7 @@ Added
   caches nothing; the OpenAI client sends it as the cache lifetime (30
   minutes or 12 hours), with a ``prompt_cache_key`` the engine fills from the
   workflow and node name. Unset, every provider behaves as before.
-  :doc:`guides/caching` is the new guide.
+  :doc:`guides/caching` describes it.
 * **Cache writes are counted.** A model call records
   ``cache_write_prompt_tokens`` — the input written to the provider's prompt
   cache, which Anthropic and the newer OpenAI models bill at a premium —
@@ -246,8 +263,10 @@ Upgrading
 * Run ``python -m kavalai.migrate_db agents`` (revision 0007 adds the
   ``feedback`` and ``feedback_attachments`` tables; revision 0008 adds
   ``model_call_stats.cache_write_prompt_tokens``, nullable and not
-  backfilled). A browser store is recreated, since
-  ``SQLITE_SCHEMA_VERSION`` is now 8. A file written by ``SqliteTaskLogger``
+  backfilled; revision 0009 adds the ``cached_answers`` table and
+  ``runs.cached`` / ``runs.cache_source_run_id``, every existing run reading
+  as not cached). A browser store is recreated, since
+  ``SQLITE_SCHEMA_VERSION`` is now 9. A file written by ``SqliteTaskLogger``
   gains the column when it is next opened.
 * Run ``python -m kavalai.migrate_db backoffice`` (revision 0005 adds
   ``users.password_hash``; revision 0006 the ``provider_credentials``

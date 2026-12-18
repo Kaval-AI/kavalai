@@ -36,7 +36,7 @@ Source: https://github.com/Kaval-AI/kaval.ai — Apache-2.0.
 - [Tools](https://docs.kaval.ai/guides/tools.html): Python functions, REST endpoints and MCP servers through one kernel.
 - [Agents](https://docs.kaval.ai/guides/agents.html): how the agent loop plans, acts and observes.
 - [Observability](https://docs.kaval.ai/guides/observability.html): what a run records, and why there is no cost column.
-- [Caching](https://docs.kaval.ai/guides/caching.html): provider prompt caching through one `prompt_cache` setting, how a prompt is arranged to be cached, and the counts that show whether it was.
+- [Caching](https://docs.kaval.ai/guides/caching.html): the answer cache (`use_cache` / `store_cache` per run, scope, key, lifetime, what a served run records, custom stores) and provider prompt caching through one `prompt_cache` setting, with the counts that show whether a prompt was cached.
 - [Evaluation and acceptance testing](https://docs.kaval.ai/guides/evaluation.html): grading a running agent with literal matchers or a judging model, and why the case file never names the server.
 - [The database and data model](https://docs.kaval.ai/guides/data_model.html): every runtime table, what it holds and how the schema is created.
 - [Safety and determinism](https://docs.kaval.ai/guides/safety.html): running a graph with no network and no API key.

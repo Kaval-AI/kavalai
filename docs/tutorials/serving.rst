@@ -94,7 +94,10 @@ The response mirrors the request: your workflow's ``output`` type under ``data``
 plus the ``session_id`` the run belongs to. Send that id back — or reuse the same
 ``external_id`` — and the next call continues the same conversation, with the
 chat history replayed into every ``llm`` and ``agent`` node that has
-``use_history`` on.
+``use_history`` on. A server with an agent database also answers with the
+``run_id``, and every response carries ``cached``, which is true when the
+answer was served from the answer cache instead of being computed
+(:doc:`../guides/caching`).
 
 Because the schemas come from the graph, the generated OpenAPI docs at
 ``/docs`` describe your actual data types, and a malformed request is rejected
@@ -437,6 +440,14 @@ engine's graph, and :class:`~kavalai.client.AgentClient` and ``kavalai-eval``
 discover them from the OpenAPI schema, so an engine chosen per request would
 leave the schema untyped. Several engines are served by mounting several
 routers, as above.
+
+``AgentRequest`` also has the answer-cache fields (``use_cache``,
+``store_cache`` and the rest). The route above does not pass them to the
+engine, so they have no effect there. A host that lets some of its requests
+use the answer cache passes ``**body.cache_arguments()`` to ``run_stream``
+for those requests; the SDK's own router does so only when it is built with
+``cache_controls=True`` and answers ``403`` to the fields otherwise
+(:doc:`../guides/caching`).
 
 Where to next
 -------------

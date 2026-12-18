@@ -19,6 +19,7 @@ variables instead? Those are in :doc:`../reference/index`.
    net
    text
    telemetry
+   answer_cache
    server
    eval
    testing

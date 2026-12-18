@@ -104,7 +104,8 @@ which requires a clear division of state:
 * **Engine-level state is opened once** — the
   :class:`~kavalai.FunctionKernel` and its MCP sessions are established by
   ``await engine.connect()`` and released by ``await engine.aclose()``. They
-  are never opened or closed per run.
+  are never opened or closed per run. The store of the answer cache is
+  engine-level state as well, opened and released by the same two calls.
 
 Both halves of that rule have been violated in this codebase before, and both
 produced the same class of defect: a token accumulator shared between
@@ -238,6 +239,15 @@ privileged component: it adds nothing the tables do not already contain. The
 schema, and the reasoning behind each table, is documented in
 :doc:`../guides/data_model`.
 
+A run may also be answered without being executed. The **answer cache**
+stores the output of a run and serves it to a later run with the same input,
+when the caller asks for either through ``use_cache`` and ``store_cache``. It
+sits in ``run_stream`` ahead of the graph walk and nowhere else, so a served
+answer passes through the same recording as a computed one: it is a run of
+its own, marked ``cached``. The engine derives the key, checks every entry's
+expiry and treats a failing store as a miss, which leaves a store three
+methods to implement. See :doc:`../guides/caching`.
+
 A third, optional output reports the same run to a tracing system. The
 engine, the function kernel and the token accumulator call a
 :class:`~kavalai.Telemetry`, whose base class does nothing;
@@ -352,6 +362,11 @@ The invariants most often at issue are collected here for convenience:
      - One ``Telemetry`` serves every concurrent run and holds no per-run
        data. No span is stored on ``RunContext``, and none is current across
        a ``yield``, where the consumer's code runs.
+   * - A cached answer is a recorded run; reuse is asked for per run
+     - ``use_cache`` and ``store_cache`` are arguments of a run, off by
+       default, and never a key of the workflow document: whether an answer
+       may be reused depends on who asks. A hit takes the one execution path
+       and is recorded with ``runs.cached``.
    * - Recording less is explicit, never silent
      - ``record_nodes``, ``record_payloads`` and ``record_context`` are
        options a deployer sets; nothing else drops a record, and an unknown

@@ -40,12 +40,13 @@ Two components:
 | `kavalai/eval/` | Evaluation against a **running** agent server: `base.py` (`AgentEvaluator`, `EvalResult`), `simple_evaluator.py` (literal matchers), `judge_evaluator.py` (a model grades a plain-language criterion), `eval_runner.py` (YAML cases + the `kavalai-eval` console script) |
 | `kavalai/rag/` | `BaseRagService` (three capability tiers); `CollectionRagService` in `collections.py` is the shared storage model (`rag_collections` registry, whose model is authoritative, + a table per collection; `provision=False` for runtime roles without DDL) with statement hooks that `PostgresRagService` (pgvector) and `SqliteRagService` (sqlite-vector file) implement; `rag_service_from_uri` picks one by URI scheme. `query(match=…)` is top-level metadata equality (the `delete_by_metadata` condition) applied inside the nearest-neighbour scan on both backends, never to the `top_k` result; a `rag_query` node's `match` renders its string values per run, a lone placeholder keeping its type |
 | `kavalai/tools/` | Bundled tools: browser, web search, HTTP |
-| `kavalai/migrations/` | Alembic sets: `agents` and `backoffice`; both apply on Postgres and SQLite (batch mode for ALTERs, `uuid_column()` for UUIDs). Agents revision 0006 adds `runs.duration_seconds`, the run's wall-clock time recorded by the engine with the result (nullable, not backfilled; readers fall back to `updated_at - created_at`); revision 0008 adds `model_call_stats.cache_write_prompt_tokens`, the input a call wrote to the provider's prompt cache (`cached_prompt_tokens` is what it read; both are parts of `prompt_tokens`, which is the whole input on every provider) |
+| `kavalai/migrations/` | Alembic sets: `agents` and `backoffice`; both apply on Postgres and SQLite (batch mode for ALTERs, `uuid_column()` for UUIDs). Agents revision 0006 adds `runs.duration_seconds`, the run's wall-clock time recorded by the engine with the result (nullable, not backfilled; readers fall back to `updated_at - created_at`); revision 0008 adds `model_call_stats.cache_write_prompt_tokens`, the input a call wrote to the provider's prompt cache (`cached_prompt_tokens` is what it read; both are parts of `prompt_tokens`, which is the whole input on every provider); revision 0009 adds the `cached_answers` table and `runs.cached` / `runs.cache_source_run_id` |
 | `backoffice/`, `frontend/` | Management API and Angular UI |
 | `tests/` | Pytest suite for the library; mock MCP servers in `tests/helpers/`. An example's tests live beside it under `examples/`, a root `tools/` module's in its `tests/` subfolder, and `testpaths` covers all three |
 | `docs/`, `notebooks/` | Sphinx documentation; the five tutorial notebooks are the source of truth |
 | `tools/` | Standalone product tooling outside the wheel; `zerocostchatbot/` scrapes a site into a resumable pages database (`python -m tools.zerocostchatbot.scrape`) and builds a RAG index from it (`python -m tools.zerocostchatbot.build_index`, fastembed by default) and compiles a static demo folder (`python -m tools.zerocostchatbot.make_demo`) from `archive.html`, the in-browser viewer of a pages database with the chat widget answering from its RAG index |
 | `kavalai/widget/` | Production chat widget shipped in the wheel (`widget_dir()`/`asset_path()`); floating/inline, `--kcb-*` theming, `texts` i18n, default-on AI disclosure label, `onFeedback` thumbs (`connector.sendFeedback` posts them to the agent server's `POST /feedback`), `on()` events, agent-server SSE connector with headers/onResponse/storage; reference `docs/reference/widget.rst`; tests via `node --test kavalai/widget/tests/kaval-chatbot.test.js` |
+| `kavalai/answer_cache.py` | The answer cache: a run's whole output stored and served to a later run with the same input. Asked for per run (`use_cache`, `store_cache`, `cache_ttl`, `cache_scope`, `cache_key` on `run`/`run_stream`), never in the workflow document; both switches are off by default. The engine derives the key, refuses bad arguments before recording, checks expiry and treats a failing store as a miss; a hit is a run of its own marked `runs.cached`. Stores implement `BaseAnswerCache` (`MemoryAnswerCache`, `DatabaseAnswerCache` over the agent database's `cached_answers`); a new one runs `kavalai.testing.check_answer_cache`. Over HTTP the fields are honoured only with `cache_controls=True` |
 | `kavalai/telemetry.py`, `kavalai/otel.py` | The tracing seam (`Telemetry`, no-op, base install only) and its OpenTelemetry implementation (`OtelTelemetry`, `configure_sdk`; extra `otel`, reads no environment variable, content off by default) |
 | `kavalai/net.py`, `kavalai/testing.py`, `kavalai/text.py` | The SSRF guard the bundled web tools use; offline test doubles (`ScriptedLlmClient`, `FakeEmbeddingClient`, `fake_providers`); HTML parsing and chunking for RAG indexes. None is imported by `kavalai/__init__.py` |
 | `examples/` | Runnable examples; `green_village/` (RAG chatbot, port 25000), `bakery/` (a YAML workflow with side effects, ports 25100/25101) and `business_info_agent/` (web research: search, crawl, summarise, port 25200) each ship an `eval_cases.yaml`; `support_agent/support_agent.yaml` is the branching-DAG example the docs load |
@@ -361,6 +362,7 @@ needed.
 | A provider you do not want in-tree | Nothing here — `register_llm_provider()` in your own package; see `docs/cookbook/index.rst` |
 | New model-call parameter | A field of `LlmClientParameters` (`kavalai/llm_clients/base_client.py`), mapped in each client's `_call_kwargs` (Gemini: `_request`) under the provider's own name — `prompt_cache` is the worked case; a fleet default is one row of `LLM_PARAMETER_VARIABLES` in `kavalai/settings.py`, plus `.env.example` and `docs/reference/config.rst` |
 | New RAG backend | `kavalai/rag/`, behind `BaseRagService`, then add it to `tests/rag/test_conformance.py` |
+| New answer-cache store | A `BaseAnswerCache` subclass (`kavalai/answer_cache.py`), checked with `kavalai.testing.check_answer_cache`; a built-in one is registered in `llm_clients/registry.py` as a dotted string. Key derivation, expiry and recording stay in the engine |
 | New bundled tool | `kavalai/tools/`, decorated with `@kavalai.pythontool` |
 | New persisted field | `kavalai/db.py`, then an autogenerated Alembic revision, then `SQLITE_SCHEMA_VERSION` |
 | New REST endpoint | `kavalai/server.py` (runtime) or `kavalai/backoffice/server.py` (management) |
@@ -375,9 +377,10 @@ needed.
   design and its rationale.
 - [`docs/guides/data_model.rst`](docs/guides/data_model.rst) — the tables and
   what each is for.
-- [`docs/guides/caching.rst`](docs/guides/caching.rst) — provider prompt
-  caching: the `prompt_cache` setting, how prompts are arranged for it, and
-  the counts that show whether it works.
+- [`docs/guides/caching.rst`](docs/guides/caching.rst) — the answer cache
+  (run arguments, key and scope, what a served run records, stores) and
+  provider prompt caching: the `prompt_cache` setting, how prompts are
+  arranged for it, and the counts that show whether it works.
 - [`docs/reference/yaml.rst`](docs/reference/yaml.rst) — every workflow key.
 - [`docs/reference/providers.rst`](docs/reference/providers.rst) — the LLM,
   embedding and RAG providers that ship with Kaval.AI, and how to find out
