@@ -1179,6 +1179,83 @@ class WorkflowEngine:
         merged.update(overrides)
         return merged
 
+    def _new_run_context(
+        self,
+        input_data: dict,
+        templates: Optional[dict[str, str]],
+        run_logger: Optional[TaskLogger],
+    ) -> RunContext:
+        """The context of one run: its validated input, templates and counters.
+
+        Raises before anything is recorded when the input does not validate or
+        a template value is not one the workflow declares.
+        """
+        run_templates = self._merge_templates(templates)
+        parsed_input = self.get_data_type("input")(**input_data)
+
+        run_context = RunContext()
+        run_context.started_at = time.perf_counter()
+        # One aggregator per run, carried on the run context, so concurrent runs
+        # on the same engine never see each other's tokens.
+        run_context.token_stats = TokenAccumulator(run_logger, telemetry=self.telemetry)
+        # One sequence per run, shared with every parallel branch. The event
+        # loop is single-threaded, so allocation order is execution order.
+        run_context.seq_counter = itertools.count()
+        run_context.task_logger = run_logger
+        run_context.data["input"] = parsed_input
+        run_context.user_message = getattr(
+            parsed_input, "user_message", str(input_data)
+        )
+        run_context.templates = run_templates
+        run_context.template_overrides = dict(templates or {})
+        return run_context
+
+    async def _begin_recording(
+        self,
+        run_context: RunContext,
+        state: WorkflowState,
+        *,
+        session_id: Optional[str],
+        external_id: Optional[str],
+    ) -> None:
+        """Create the run row and its user message, and note their ids.
+
+        The agent, session and run ids go onto the run context, the state and
+        the token accumulator, so every later record of the run carries them.
+        """
+        agent, session, run = await self.agent_service.initialize_workflow_run(
+            agent_name=self.graph.name,
+            agent_description=self.graph.description,
+            input_schema=self.graph.data_types.get("input"),
+            output_schema=self.graph.data_types.get(self.graph.output_type),
+            workflow=self.graph.model_dump(),
+            session_id=UUID(session_id) if session_id else None,
+            external_id=external_id,
+            input_data=state.input_data,
+        )
+        run_context.agent_id = agent.id
+        run_context.session_id = session.id
+        run_context.run_id = run.id
+        # Lets ``history:`` inputs resolve values from previous runs.
+        run_context.agent_service = self.agent_service
+        # The accumulator is not shared with any other run, so setting these
+        # once is safe.
+        token_stats = run_context.token_stats
+        token_stats.agent_id = str(agent.id)
+        token_stats.session_id = str(session.id)
+        token_stats.run_id = str(run.id)
+        state.agent_id = str(agent.id)
+        state.session_id = str(session.id)
+        state.run_id = str(run.id)
+
+        await self.agent_service.add_chat_message(
+            agent_id=agent.id,
+            session_id=session.id,
+            run_id=run.id,
+            role="user",
+            content=run_context.user_message,
+        )
+
     async def run_stream(
         self,
         input_data: dict,
@@ -1225,26 +1302,9 @@ class WorkflowEngine:
         """
         invocation_id = uuid4().hex[:8]
         run_logger = task_logger or self.task_logger
-        # One aggregator per run, carried on the run context, so concurrent runs
-        # on the same engine never see each other's tokens.
-        token_stats = TokenAccumulator(run_logger, telemetry=self.telemetry)
-        run_templates = self._merge_templates(templates)
         run_timeout = timeout if timeout is not None else self.run_timeout
-
-        parsed_input = self.get_data_type("input")(**input_data)
-        run_context = RunContext()
-        run_context.started_at = time.perf_counter()
-        run_context.token_stats = token_stats
-        # One sequence per run, shared with every parallel branch. The event
-        # loop is single-threaded, so allocation order is execution order.
-        run_context.seq_counter = itertools.count()
-        run_context.task_logger = run_logger
-        run_context.data["input"] = parsed_input
-        run_context.user_message = getattr(
-            parsed_input, "user_message", str(input_data)
-        )
-        run_context.templates = run_templates
-        run_context.template_overrides = dict(templates or {})
+        run_context = self._new_run_context(input_data, templates, run_logger)
+        token_stats = run_context.token_stats
 
         if state is None:
             state = WorkflowState(workflow_name=self.graph.name)
@@ -1259,37 +1319,8 @@ class WorkflowEngine:
             logger.info(f"[{invocation_id}] Starting workflow '{self.graph.name}'")
 
             if self.agent_service:
-                agent, session, run = await self.agent_service.initialize_workflow_run(
-                    agent_name=self.graph.name,
-                    agent_description=self.graph.description,
-                    input_schema=self.graph.data_types.get("input"),
-                    output_schema=self.graph.data_types.get(self.graph.output_type),
-                    workflow=self.graph.model_dump(),
-                    session_id=UUID(session_id) if session_id else None,
-                    external_id=external_id,
-                    input_data=to_plain(input_data),
-                )
-                run_context.agent_id = agent.id
-                # Model calls are logged against the agent, session and run;
-                # the accumulator is not shared with any other run, so setting
-                # these once is safe.
-                token_stats.agent_id = str(agent.id)
-                token_stats.session_id = str(session.id)
-                token_stats.run_id = str(run.id)
-                run_context.session_id = session.id
-                run_context.run_id = run.id
-                # Lets ``history:`` inputs resolve values from previous runs.
-                run_context.agent_service = self.agent_service
-                state.agent_id = str(agent.id)
-                state.session_id = str(session.id)
-                state.run_id = str(run.id)
-
-                await self.agent_service.add_chat_message(
-                    agent_id=agent.id,
-                    session_id=session.id,
-                    run_id=run.id,
-                    role="user",
-                    content=run_context.user_message,
+                await self._begin_recording(
+                    run_context, state, session_id=session_id, external_id=external_id
                 )
 
             # Started from the context current here, so a host's request span
@@ -1303,12 +1334,7 @@ class WorkflowEngine:
                 invocation_id=invocation_id,
             )
             try:
-                yield WorkflowStreamEvent(
-                    type="workflow_started",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                )
+                yield self._run_event("workflow_started", state)
                 walk = self._walk_from(
                     self.graph.start,
                     run_context,
@@ -1321,11 +1347,9 @@ class WorkflowEngine:
                 ):
                     yield event
                 state.token_usage = token_stats.summary()
-                yield WorkflowStreamEvent(
-                    type="workflow_completed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
+                yield self._run_event(
+                    "workflow_completed",
+                    state,
                     output_data=state.output_data,
                     token_usage=state.token_usage,
                 )
@@ -1347,25 +1371,13 @@ class WorkflowEngine:
                 state.status = "failed"
                 state.error = str(e)
                 await self._record_failure(run_context, state)
-                yield WorkflowStreamEvent(
-                    type="workflow_failed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                    value=state.error,
-                )
+                yield self._run_event("workflow_failed", state, value=state.error)
                 raise
             except Exception as e:
                 state.status = "failed"
                 state.error = str(e)
                 await self._record_failure(run_context, state)
-                yield WorkflowStreamEvent(
-                    type="workflow_failed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                    value=state.error,
-                )
+                yield self._run_event("workflow_failed", state, value=state.error)
                 raise WorkflowException(e) from e
             finally:
                 # The kernel is deliberately not closed here: it is engine
@@ -1382,6 +1394,18 @@ class WorkflowEngine:
                 if run_logger:
                     await run_logger.flush()
                 self._log_token_usage(invocation_id, token_stats)
+
+    def _run_event(
+        self, event_type: str, state: WorkflowState, **fields: Any
+    ) -> WorkflowStreamEvent:
+        """A lifecycle event of the run ``state`` describes."""
+        return WorkflowStreamEvent(
+            type=event_type,
+            name=self.graph.name,
+            session_id=state.session_id,
+            run_id=state.run_id,
+            **fields,
+        )
 
     def _log_token_usage(self, invocation_id: str, s: TokenAccumulator) -> None:
         """Log the aggregate model token usage for the run."""
