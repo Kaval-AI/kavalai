@@ -524,8 +524,9 @@ class WorkflowStreamEvent(BaseModel):
     - ``workflow_started`` / ``workflow_completed`` / ``workflow_failed``:
       run lifecycle; ``name`` is the workflow name. ``workflow_started``
       carries ``session_id``/``run_id``; ``workflow_completed`` carries
-      ``output_data`` and ``token_usage``; ``workflow_failed`` carries the
-      error message in ``value``.
+      ``output_data``, ``token_usage`` and ``cached`` — whether the output
+      was served from the answer cache, in which case no node events precede
+      it; ``workflow_failed`` carries the error message in ``value``.
     - ``node_started`` / ``node_completed``: node lifecycle; ``name`` is the
       node name. A ``rag_query`` node's ``node_completed`` carries its hits in
       ``output_data`` (``{"hits": [...]}``, without the text).
@@ -563,6 +564,7 @@ class WorkflowStreamEvent(BaseModel):
     run_id: Optional[str] = None
     output_data: Optional[dict] = None
     token_usage: Optional[dict] = None
+    cached: Optional[bool] = None
 
 
 def _validate_model_name(label: str, model: str) -> None:

@@ -30,7 +30,8 @@ Pyodide.
 import hashlib
 import json
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 from uuid import UUID
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 __all__ = [
     "GLOBAL_SCOPE",
     "BaseAnswerCache",
+    "CacheRequest",
     "CacheScope",
     "CachedAnswer",
     "DatabaseAnswerCache",
@@ -49,6 +51,7 @@ __all__ = [
     "MemoryAnswerCache",
     "answer_cache_key",
     "fingerprint",
+    "resolve_scope",
 ]
 
 
@@ -131,6 +134,32 @@ def answer_cache_key(
         "value": json.loads(_canonical(value, what="The cache key")),
     }
     return fingerprint(material)
+
+
+def resolve_scope(
+    cache_scope: Optional[CacheScope], external_id: Optional[str]
+) -> Optional[str]:
+    """Whose entries a run reads and writes.
+
+    Returns the ``external_id`` the entries belong to, or ``None`` for the
+    global scope. ``cache_scope`` wins; without it the scope is the run's own
+    ``external_id``.
+
+    Raises:
+        ValueError: Neither names a scope. The global scope is never a
+            fallback: sharing answers between callers by accident is the
+            failure with the worst consequence, so it is always asked for.
+    """
+    if isinstance(cache_scope, GlobalScope):
+        return None
+    scope = cache_scope or external_id
+    if not scope:
+        raise ValueError(
+            "The answer cache needs a scope: pass cache_scope=, run with an "
+            "external_id, or pass cache_scope=GLOBAL_SCOPE to share the "
+            "answers between every caller of the agent."
+        )
+    return scope
 
 
 class BaseAnswerCache(ABC):
@@ -292,3 +321,63 @@ class DatabaseAnswerCache(BaseAnswerCache):
         self, agent_name: Optional[str] = None, *, limit: int = 100
     ) -> list[tuple[str, CachedAnswer]]:
         return await self.agent_service.list_cached_answers(agent_name, limit=limit)
+
+
+@dataclass(frozen=True)
+class CacheRequest:
+    """What one run asked of the answer cache, resolved and checked.
+
+    ``read`` and ``write`` are the run's ``use_cache`` and ``store_cache``.
+    ``key`` is the digest the entry is looked up and stored under, derived
+    from the agent, ``workflow_fingerprint``, ``scope`` and what was asked.
+    ``ttl`` is the lifetime in seconds of an entry this run writes; it is set
+    whenever ``write`` is.
+    """
+
+    store: BaseAnswerCache
+    key: str
+    scope: Optional[str]
+    workflow_fingerprint: str
+    read: bool
+    write: bool
+    ttl: Optional[float] = None
+
+    async def lookup(self) -> Optional[CachedAnswer]:
+        """The entry this run may be served, or ``None``.
+
+        ``None`` when the run does not read, nothing is stored under the key,
+        or the entry has expired.
+
+        Raises:
+            Exception: Whatever the store raised; the caller decides that a
+                failing store is a miss.
+        """
+        if not self.read:
+            return None
+        entry = await self.store.get(self.key)
+        if entry is None or entry.is_expired():
+            return None
+        return entry
+
+    async def store_answer(
+        self,
+        *,
+        agent_name: str,
+        input_data: Optional[dict[str, Any]],
+        output_data: dict[str, Any],
+        source_run_id: Optional[UUID],
+    ) -> CachedAnswer:
+        """Store a run's output under the key and return the entry."""
+        now = datetime.now(timezone.utc)
+        entry = CachedAnswer(
+            output_data=output_data,
+            input_data=input_data,
+            agent_name=agent_name,
+            scope=self.scope,
+            fingerprint=self.workflow_fingerprint,
+            source_run_id=source_run_id,
+            created_at=now,
+            expires_at=now + timedelta(seconds=self.ttl or 0),
+        )
+        await self.store.set(self.key, entry)
+        return entry
