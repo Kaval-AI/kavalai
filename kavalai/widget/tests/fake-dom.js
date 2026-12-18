@@ -218,7 +218,28 @@ function installDom() {
   globalThis.getComputedStyle = (node) => ({
     getPropertyValue: (name) => node.style.getPropertyValue(name),
   });
+  /* Node 25 and later have a built-in localStorage whose first use, without
+     --localstorage-file, prints a warning through console.error at a moment
+     of its own choosing — into whatever a test has captured there. The
+     storages are replaced before anything reads them, as a browser page
+     would have its own. */
+  for (const name of ["sessionStorage", "localStorage"]) {
+    Object.defineProperty(globalThis, name, {
+      value: memoryStorage(),
+      writable: true,
+      configurable: true,
+    });
+  }
   return { document: doc, window: win };
+}
+
+function memoryStorage() {
+  const items = new Map();
+  return {
+    getItem: (key) => (items.has(key) ? items.get(key) : null),
+    setItem: (key, value) => items.set(key, String(value)),
+    removeItem: (key) => items.delete(key),
+  };
 }
 
 module.exports = { installDom, isShown };
