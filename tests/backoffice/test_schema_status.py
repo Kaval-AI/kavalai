@@ -84,6 +84,14 @@ async def test_a_sqlite_store_without_alembic_goes_by_its_stamp(tmp_path):
     assert "Upgrade the backoffice" in ahead.message
 
 
+async def test_a_postgres_schema_off_the_search_path_is_read(agents_session_maker):
+    # A project names its schema, and PostgreSQL does not search it by itself:
+    # the version table must be read in the project's schema, not in public.
+    async with agents_session_maker() as session:
+        status = await agent_schema_status(session)
+    assert (status.state, status.revision) == ("current", HEAD)
+
+
 @pytest.fixture
 async def client():
     from httpx import ASGITransport, AsyncClient

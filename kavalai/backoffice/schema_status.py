@@ -31,7 +31,7 @@ instead.
 from typing import Literal, Optional
 
 from pydantic import BaseModel
-from sqlalchemy import column, select, table, text
+from sqlalchemy import Column, MetaData, String, Table, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,11 @@ from kavalai.db import SQLITE_SCHEMA_VERSION
 from kavalai.migrate_db import revisions
 
 MIGRATE_COMMAND = "python -m kavalai.migrate_db agents"
+
+# A Table, not a lightweight table(): only a Table is moved to the project's
+# schema by the engine's schema_translate_map. Left unqualified, PostgreSQL
+# looks for the version table on the search path and finds none.
+ALEMBIC_VERSION = Table("alembic_version", MetaData(), Column("version_num", String))
 
 
 class SchemaStatus(BaseModel):
@@ -97,9 +102,10 @@ async def agent_schema_status(session: AsyncSession) -> SchemaStatus:
         SQLAlchemyError: The database cannot be read at all.
     """
     known = revisions("agents")
-    version = table("alembic_version", column("version_num"))
     try:
-        revision = (await session.execute(select(version.c.version_num))).scalar()
+        revision = (
+            await session.execute(select(ALEMBIC_VERSION.c.version_num))
+        ).scalar()
     except SQLAlchemyError:
         # No version table; the failed statement aborted the transaction.
         await session.rollback()
