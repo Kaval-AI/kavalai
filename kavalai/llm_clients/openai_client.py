@@ -74,20 +74,10 @@ class OpenAIClient(BaseLlmClient):
             api_key=self.api_key, base_url=self.base_url, timeout=self.timeout_seconds
         )
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual OpenAI API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> dict[str, Any]:
+        """The Responses API request for one call."""
         messages = [
             {"role": msg.role, "content": msg.content}
             for msg in ensure_user_turn(chat_history.messages)
@@ -119,6 +109,23 @@ class OpenAIClient(BaseLlmClient):
             # ends, so a truncated answer would fail there as a validation
             # error before the stream reports why it stopped.
             call_kwargs["text"] = {"format": type_to_text_format_param(response_model)}
+        return call_kwargs
+
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual OpenAI API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
 
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         incomplete_reason = None

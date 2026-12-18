@@ -74,20 +74,10 @@ class AnthropicClient(BaseLlmClient):
             api_key=self.api_key, base_url=self.base_url, timeout=self.timeout_seconds
         )
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Anthropic API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> Dict[str, Any]:
+        """The Messages API request for one call."""
         system_prompt, messages = convert_messages(
             [msg.model_dump() for msg in ensure_user_turn(chat_history.messages)]
         )
@@ -131,6 +121,23 @@ class AnthropicClient(BaseLlmClient):
 
         if output_config:
             call_kwargs["output_config"] = output_config
+        return call_kwargs
+
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Anthropic API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
 
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         full_response = ""

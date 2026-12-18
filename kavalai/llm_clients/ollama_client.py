@@ -60,20 +60,10 @@ class OllamaClient(BaseLlmClient):
         self.timeout = self.timeout_seconds
         self.client = ollama.AsyncClient(host=self.host, timeout=self.timeout)
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Ollama API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> dict[str, Any]:
+        """The chat request for one call."""
         messages = [
             {"role": msg.role, "content": msg.content}
             for msg in ensure_user_turn(chat_history.messages)
@@ -107,6 +97,23 @@ class OllamaClient(BaseLlmClient):
             # `format="json"` only asks for *some* valid JSON, which small
             # models happily satisfy with an object of the wrong shape.
             call_kwargs["format"] = response_model.model_json_schema()
+        return call_kwargs
+
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Ollama API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
 
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         done_reason = None

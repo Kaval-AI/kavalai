@@ -73,25 +73,15 @@ class GeminiClient(BaseLlmClient):
         except ValueError as e:
             raise LlmClientException(str(e)) from e
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Gemini API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _request(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> Tuple[List[types.Content], Dict[str, Any]]:
+        """The contents and the generation config of one call."""
         system_instruction, contents = convert_messages(
             [msg.model_dump() for msg in ensure_user_turn(chat_history.messages)]
         )
 
-        config_kwargs = {}
+        config_kwargs: Dict[str, Any] = {}
         params = self.parameters
         if params.temperature is not None:
             config_kwargs["temperature"] = params.temperature
@@ -122,7 +112,23 @@ class GeminiClient(BaseLlmClient):
             schema = response_model.model_json_schema()
             remove_additional_properties(schema)
             config_kwargs["response_schema"] = schema
+        return contents, config_kwargs
 
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Gemini API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        contents, config_kwargs = self._request(chat_history, response_model)
         config = types.GenerateContentConfig(**config_kwargs)
 
         thought_streamer = None
