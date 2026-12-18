@@ -26,6 +26,9 @@ from kavalai.llm_clients.streamer import Streamer
 from kavalai.llm_clients.with_retry import with_retry
 
 
+PromptCache = Literal["none", "short", "long"]
+
+
 class LlmClientParameters(BaseModel):
     """Optional per-call LLM parameters.
 
@@ -39,12 +42,30 @@ class LlmClientParameters(BaseModel):
     ``max_completion_tokens`` for Scaleway, ``num_predict`` for Ollama). On reasoning models the cap includes the reasoning tokens. A call
     that reaches the cap raises :class:`OutputTruncatedError` rather than
     returning the partial answer.
+
+    ``prompt_cache`` asks the provider to keep the processed prompt for reuse
+    by later calls that begin with the same text, and for how long: ``short``
+    (5 minutes on Anthropic, 30 minutes on OpenAI) or ``long`` (1 hour, 12
+    hours). Each client sends it as its provider's own parameter, and a client
+    whose provider caches without being asked sends nothing. ``none`` sends no
+    cache parameter either, which lets a node decline a default; it does not
+    stop a provider that caches by itself. Unset, the provider's own behaviour
+    applies, under which Anthropic does not cache. A longer lifetime costs
+    more to write, so ``long`` pays only where calls with the same prefix are
+    further apart than the short lifetime.
+
+    ``prompt_cache_key`` is a routing hint for providers that take one
+    (OpenAI): calls that share a key and a prefix are sent to the same cache.
+    The workflow engine fills it with the agent and node name when
+    ``prompt_cache`` asks for caching.
     """
 
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     reasoning_effort: Optional[str] = None
     service_tier: Optional[str] = None
+    prompt_cache: Optional[PromptCache] = None
+    prompt_cache_key: Optional[str] = None
     max_output_tokens: Optional[int] = Field(default=None, gt=0)
     timeout_seconds: Optional[float] = 30.0
     # Inter-chunk inactivity timeout for streaming consumers. When unset,

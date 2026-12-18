@@ -78,6 +78,11 @@ Read by ``python -m kavalai.server`` and, for the judge, by ``kavalai-eval``.
        ``default_llm_parameters`` and to the eval judge. A graph's or node's
        ``llm_kwargs`` override them: node > graph > these > provider defaults.
        An unset value leaves the provider's own default in force.
+   * - ``KAVALAI_LLM_PROMPT_CACHE``
+     - Prompt caching at the model provider for every model call: ``short``,
+       ``long`` or ``none``, with the precedence of the variables above.
+       Unset, each provider behaves as it does by itself, under which
+       Anthropic caches nothing. See :doc:`../guides/caching`.
    * - ``KAVALAI_LLM_MAX_OUTPUT_TOKENS``
      - Most tokens a model call may generate, reasoning tokens included. A
        call that reaches it raises

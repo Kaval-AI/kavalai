@@ -28,6 +28,7 @@ from openai.types.responses.response_usage import (
     ResponseUsage,
 )
 
+from tests.llm_clients.cache_cases import ask_twice_with_a_long_shared_prefix
 from tests.llm_clients.truncation_cases import (
     StatsCollector,
     streamed_text_over_the_cap_raises,
@@ -466,3 +467,40 @@ def test_usage_counts_separate_cache_reads_from_cache_writes():
 
 def test_usage_counts_without_a_write_count_leave_it_unset():
     assert usage_counts(usage())["cache_write_prompt_tokens"] is None
+
+
+@pytest.mark.parametrize("lifetime, ttl", [("short", "30m"), ("long", "12h")])
+def test_prompt_cache_is_sent_as_the_lifetime_of_the_cached_prompt(lifetime, ttl):
+    client = make_client(
+        parameters=LlmClientParameters(prompt_cache=lifetime, prompt_cache_key="wf:n")
+    )
+
+    call_kwargs = client._call_kwargs(USER_HISTORY, None)
+
+    assert call_kwargs["extra_body"] == {"prompt_cache_options": {"ttl": ttl}}
+    assert call_kwargs["prompt_cache_key"] == "wf:n"
+
+
+@pytest.mark.parametrize("parameters", [{}, {"prompt_cache": "none"}])
+def test_without_prompt_cache_no_cache_parameter_is_sent(parameters):
+    client = make_client(parameters=LlmClientParameters(**parameters))
+
+    call_kwargs = client._call_kwargs(USER_HISTORY, None)
+
+    assert "extra_body" not in call_kwargs
+    assert "prompt_cache_key" not in call_kwargs
+
+
+@pytest.mark.integration
+@openai_key
+async def test_openai_reads_a_repeated_prompt_from_the_cache():
+    """The same long prompt prefix twice: the second call reads it."""
+    stats = StatsCollector()
+    client = real_client(
+        stats, prompt_cache="short", prompt_cache_key="kavalai-cache-smoke-test"
+    )
+    await ask_twice_with_a_long_shared_prefix(client)
+
+    _, second = stats.calls
+    assert second.cached_prompt_tokens > 1000
+    assert second.prompt_tokens > second.cached_prompt_tokens

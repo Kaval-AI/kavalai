@@ -74,12 +74,14 @@ The four-step cycle
 Each step of the loop performs the same four operations:
 
 #. **Render** the conversation for this step: a system message from
-   ``prompt_template`` (the task, the context variables and the tool
-   descriptions), the chat ``history`` if there is one, and a user message from
-   ``step_template`` (the steps executed so far, with their tool results, and
-   the instruction to produce the next step). Keeping the step trace in the
-   last message leaves the system prompt constant across the steps of a run,
-   which is what a provider's prompt cache can reuse.
+   ``prompt_template`` (the tool descriptions and calling instructions, then
+   the task and its context variables), the chat ``history`` if there is one,
+   and a user message from ``step_template`` (the steps executed so far, with
+   their tool results, then the step counter and the instruction to produce
+   the next step). Keeping the step trace in the last message leaves the
+   system prompt constant across the steps of a run, and each part opens with
+   what recurs, which is what a provider's prompt cache can reuse
+   (:doc:`caching`).
 #. **Reason** — the LLM returns a ``StepOutput``: a list of ``tool_calls`` plus
    an optional final output (see :ref:`agents-tool-calls`).
 #. **Act** — the requested tool calls execute *in parallel* through the

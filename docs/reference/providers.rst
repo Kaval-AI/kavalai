@@ -107,6 +107,13 @@ sent, so the provider's default applies.
 On reasoning models the cap covers the reasoning tokens as well as the answer,
 so a small cap can be spent before any visible text is produced.
 
+``prompt_cache`` follows the same rule. The Anthropic client sends it as
+``cache_control`` on the system message and on the message before the last,
+the OpenAI client as ``prompt_cache_options.ttl`` (with ``prompt_cache_key``
+when one is set), and the other clients send nothing, since their providers
+cache without a parameter or not at all. :doc:`../guides/caching` has the
+values and their lifetimes.
+
 A call that reaches the cap raises
 :class:`~kavalai.llm_clients.base_client.OutputTruncatedError` instead of
 returning what was generated. For structured output that text is JSON cut off

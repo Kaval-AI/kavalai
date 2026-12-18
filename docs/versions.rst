@@ -114,6 +114,15 @@ Added
   are declared for type checkers, so a misspelt import from ``kavalai`` is an
   error rather than ``Any``.
 
+* **Prompt caching has one setting.** ``prompt_cache`` on
+  :class:`~kavalai.LlmClientParameters` — ``short``, ``long`` or ``none`` —
+  is set like ``reasoning_effort``: in a node's or a graph's ``llm_kwargs``,
+  or for a deployment with ``KAVALAI_LLM_PROMPT_CACHE``. The Anthropic client
+  sends it as ``cache_control`` (5 minutes or 1 hour), without which Claude
+  caches nothing; the OpenAI client sends it as the cache lifetime (30
+  minutes or 12 hours), with a ``prompt_cache_key`` the engine fills from the
+  workflow and node name. Unset, every provider behaves as before.
+  :doc:`guides/caching` is the new guide.
 * **Cache writes are counted.** A model call records
   ``cache_write_prompt_tokens`` — the input written to the provider's prompt
   cache, which Anthropic and the newer OpenAI models bill at a premium —

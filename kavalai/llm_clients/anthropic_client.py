@@ -38,6 +38,13 @@ from kavalai.llm_clients.streamer import Streamer
 # pre-allocated) and responses stream, so a generous default is safe.
 DEFAULT_MAX_TOKENS = 64000
 
+# `prompt_cache` as the `cache_control` of a block: five minutes unless a
+# `ttl` says one hour.
+CACHE_CONTROL = {
+    "short": {"type": "ephemeral"},
+    "long": {"type": "ephemeral", "ttl": "1h"},
+}
+
 
 class AnthropicClient(BaseLlmClient):
     """
@@ -121,6 +128,8 @@ class AnthropicClient(BaseLlmClient):
 
         if output_config:
             call_kwargs["output_config"] = output_config
+        if params.prompt_cache in CACHE_CONTROL:
+            mark_cache_points(call_kwargs, CACHE_CONTROL[params.prompt_cache])
         return call_kwargs
 
     async def _run_chat_completions(
@@ -177,6 +186,33 @@ class AnthropicClient(BaseLlmClient):
             started=start_time,
             **usage,
         )
+
+
+def mark_cache_points(
+    call_kwargs: Dict[str, Any], cache_control: Dict[str, str]
+) -> None:
+    """Ask for the reusable parts of a request to be cached, in place.
+
+    Anthropic caches the request up to each block that carries
+    ``cache_control``, and reads an entry back only when a later request
+    begins with exactly those blocks. Two points of a request recur: the end
+    of the system prompt, which every step of an agent repeats, and the end of
+    the message before the last, which is the conversation so far. The last
+    message is left unmarked: it is the new turn — or an agent's step message
+    — which no later request repeats, so caching it would be a write that is
+    never read. A request of one message has no reusable prefix and is sent
+    as it is.
+    """
+
+    def cached_text(text: str) -> List[Dict[str, Any]]:
+        return [{"type": "text", "text": text, "cache_control": cache_control}]
+
+    if "system" in call_kwargs:
+        call_kwargs["system"] = cached_text(call_kwargs["system"])
+    earlier_messages = call_kwargs["messages"][:-1]
+    if earlier_messages:
+        conversation_so_far = earlier_messages[-1]
+        conversation_so_far["content"] = cached_text(conversation_so_far["content"])
 
 
 def usage_counts(usage: Any) -> dict[str, Any]:

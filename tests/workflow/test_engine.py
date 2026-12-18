@@ -574,6 +574,55 @@ def test_resolve_model_falls_back_to_the_engine_default():
     assert engine._resolve_model("openai/node") == "openai/node"
 
 
+@pytest.mark.parametrize(
+    "llm_kwargs, cache_key",
+    [
+        ({"prompt_cache": "short"}, "wf:n"),
+        ({"prompt_cache": "long", "prompt_cache_key": "mine"}, "mine"),
+        ({"prompt_cache": "none"}, None),
+        ({}, None),
+    ],
+)
+def test_a_node_that_asks_for_prompt_caching_gets_a_cache_key(llm_kwargs, cache_key):
+    """The key is the agent and node name, unless the author gave one."""
+    from kavalai.run_context import RunContext
+
+    seen = {}
+
+    def factory(model, parameters, stats_receiver):
+        seen["parameters"] = parameters
+        return make_factory()(model, parameters, stats_receiver)
+
+    nodes = [
+        {"name": "s", "type": "start", "next": "n"},
+        {
+            "name": "n",
+            "type": "llm",
+            "prompt": "p",
+            "output": "output",
+            "next": "e",
+            "llm_kwargs": llm_kwargs,
+        },
+        {"name": "e", "type": "end", "output": "output"},
+    ]
+    engine = WorkflowEngine.from_dict(graph_dict(nodes), client_factory=factory)
+
+    engine._make_llm_client(engine.node_map["n"], RunContext())
+
+    assert seen["parameters"].prompt_cache_key == cache_key
+
+
+def test_an_unknown_prompt_cache_value_fails_when_the_workflow_loads():
+    nodes = [
+        {"name": "s", "type": "start", "next": "e"},
+        {"name": "e", "type": "end", "output": "output"},
+    ]
+    with pytest.raises(WorkflowException, match="prompt_cache"):
+        WorkflowEngine.from_dict(
+            graph_dict(nodes, llm_kwargs={"prompt_cache": "sometimes"})
+        )
+
+
 def test_default_llm_parameters_sit_below_graph_and_node():
     """node > graph > engine defaults > provider defaults."""
     from kavalai.run_context import RunContext
@@ -608,7 +657,7 @@ def test_default_llm_parameters_sit_below_graph_and_node():
         },
     )
     node = engine.node_map["n"]
-    engine._make_llm_client(node.llm_model, node.llm_kwargs, RunContext())
+    engine._make_llm_client(node, RunContext())
     parameters = seen["parameters"]
     assert parameters.temperature == 0.5  # graph beats the engine default
     assert parameters.top_p == 0.1  # node beats both

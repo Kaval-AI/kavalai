@@ -53,7 +53,8 @@ Top level
      - no
      - Default sampling/reliability options merged into
        :class:`~kavalai.LlmClientParameters` (``temperature``, ``top_p``,
-       ``reasoning_effort``, ``max_output_tokens``, ``timeout_seconds``, …).
+       ``reasoning_effort``, ``prompt_cache``, ``max_output_tokens``,
+       ``timeout_seconds``, …).
        Nodes may override individual keys. A key that is not a field of
        ``LlmClientParameters`` fails the load — an output cap spelled
        ``max_tokens`` would otherwise load, look set, and do nothing.

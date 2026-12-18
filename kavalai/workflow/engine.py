@@ -464,14 +464,26 @@ class WorkflowEngine:
         return service
 
     def _make_llm_client(
-        self, node_model: Optional[str], llm_kwargs: dict, run_context: RunContext
+        self, node: Union[LLMNode, AgentNode], run_context: RunContext
     ) -> BaseLlmClient:
-        model = self._resolve_model(node_model)
+        """The client for one visit of a model node.
+
+        Its parameters are the node's ``llm_kwargs`` over the graph's over the
+        engine's defaults. When they ask for prompt caching, the calls of
+        this node are given a cache key of their own, so that a provider
+        which routes by key keeps one node's prompts together.
+        """
+        model = self._resolve_model(node.llm_model)
         merged = {
             **self.default_llm_parameters,
             **self.graph.llm_kwargs,
-            **(llm_kwargs or {}),
+            **(node.llm_kwargs or {}),
         }
+        if merged.get("prompt_cache") in ("short", "long"):
+            merged.setdefault(
+                "prompt_cache_key",
+                client_factory_module.node_cache_key(self.graph.name, node.name),
+            )
         parameters = client_factory_module.build_parameters(merged)
         # The accumulator belongs to the run, not the engine: one engine serves
         # many concurrent runs (see ``kavalai.server``), and a shared counter
@@ -518,7 +530,7 @@ class WorkflowEngine:
         messages = [ChatMessage(role="system", content=text)]
         messages.extend(await self._chat_history(node, run_context))
 
-        client = self._make_llm_client(node.llm_model, node.llm_kwargs, run_context)
+        client = self._make_llm_client(node, run_context)
         output_type = self.get_data_type(node.output)
 
         start = time.perf_counter()
@@ -592,7 +604,7 @@ class WorkflowEngine:
         # this run's user message; the LLM node sends it as the last message
         # because its prompt is a system message alone.
         history = await self._chat_history(node, run_context, exclude_current_run=True)
-        client = self._make_llm_client(node.llm_model, node.llm_kwargs, run_context)
+        client = self._make_llm_client(node, run_context)
         output_type = self.get_data_type(node.output)
 
         agent = Agent(

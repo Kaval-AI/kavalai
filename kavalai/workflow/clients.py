@@ -16,9 +16,11 @@ limitations under the License.
 
 ``OUTPUT_CAP_NAMES`` are the names other libraries and providers give the
 output cap; an ``llm_kwargs`` key spelled so is pointed at
-``max_output_tokens``.
+``max_output_tokens``. ``MAX_CACHE_KEY_LENGTH`` is the longest prompt cache
+key a provider accepts (OpenAI refuses a longer one).
 """
 
+import hashlib
 from difflib import get_close_matches
 from typing import Any, Optional
 
@@ -33,6 +35,22 @@ from kavalai.workflow.models import WorkflowException
 OUTPUT_CAP_NAMES = frozenset(
     {"max_tokens", "max_completion_tokens", "num_predict", "max_new_tokens"}
 )
+
+
+MAX_CACHE_KEY_LENGTH = 64
+
+
+def node_cache_key(workflow_name: str, node_name: str) -> str:
+    """The prompt cache key of one node's model calls.
+
+    Calls of the same node share their instructions, so they share a key. It
+    is the two names, readable in a provider's logs, or their SHA-256 digest
+    when the names together are longer than a provider accepts.
+    """
+    key = f"{workflow_name}:{node_name}"
+    if len(key) <= MAX_CACHE_KEY_LENGTH:
+        return key
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
 def build_parameters(llm_kwargs: Optional[dict[str, Any]]) -> LlmClientParameters:

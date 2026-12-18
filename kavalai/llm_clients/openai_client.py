@@ -40,6 +40,10 @@ from kavalai.llm_clients.base_client import (
 from kavalai.llm_clients.streamer import Streamer
 
 
+# `prompt_cache` as the lifetime of a cached prompt.
+CACHE_TTL = {"short": "30m", "long": "12h"}
+
+
 class OpenAIClient(BaseLlmClient):
     """
     OpenAI LLM client implementation using the Responses API and Streamer.
@@ -102,6 +106,15 @@ class OpenAIClient(BaseLlmClient):
             call_kwargs["reasoning"] = {"effort": params.reasoning_effort}
         if params.max_output_tokens is not None:
             call_kwargs["max_output_tokens"] = params.max_output_tokens
+        if params.prompt_cache in CACHE_TTL:
+            # Sent in the body directly: the parameter is newer than the
+            # oldest SDK this client supports, and a model that predates it
+            # rejects it with the provider's own error.
+            call_kwargs["extra_body"] = {
+                "prompt_cache_options": {"ttl": CACHE_TTL[params.prompt_cache]}
+            }
+        if params.prompt_cache_key is not None:
+            call_kwargs["prompt_cache_key"] = params.prompt_cache_key
 
         if response_model:
             # The schema goes out as `text.format` rather than `text_format`.
