@@ -1360,3 +1360,61 @@ def test_history_window_size_drops_the_oldest_messages_a_step_at_a_time(
     total, limit, kept
 ):
     assert history_window_size(total, limit) == kept
+
+
+async def test_the_database_answer_cache_meets_the_contract(session_maker):
+    from kavalai.answer_cache import DatabaseAnswerCache
+    from kavalai.testing import check_answer_cache
+
+    await check_answer_cache(DatabaseAnswerCache(AgentService(session_maker)))
+
+
+async def test_cached_answers_are_listed_newest_first_and_purged_by_expiry(
+    session_maker,
+):
+    from datetime import timedelta
+
+    from kavalai.answer_cache import CachedAnswer
+
+    service = AgentService(session_maker)
+    now = datetime.now(timezone.utc)
+
+    def entry(age_seconds, lifetime):
+        created = now - timedelta(seconds=age_seconds)
+        return CachedAnswer(
+            output_data={"agent_response": "yes"},
+            input_data={"user_message": "is it?"},
+            agent_name="cache-listing",
+            scope=None,
+            fingerprint="f" * 64,
+            source_run_id=uuid4(),
+            created_at=created,
+            expires_at=created + timedelta(seconds=lifetime),
+        )
+
+    await service.set_cached_answer("old" + "0" * 61, entry(3600, 60))
+    await service.set_cached_answer("new" + "0" * 61, entry(10, 600))
+
+    listed = await service.list_cached_answers("cache-listing")
+    assert [key[:3] for key, _ in listed] == ["new", "old"]
+    assert listed[0][1].expires_at.tzinfo is not None
+    assert len(await service.list_cached_answers("cache-listing", limit=1)) == 1
+
+    assert await service.purge_cached_answers() == 1
+    assert await service.get_cached_answer("old" + "0" * 61) is None
+    assert await service.delete_cached_answers("cache-listing", None) == 1
+
+
+async def test_a_run_served_from_the_cache_is_marked(session_maker):
+    service = AgentService(session_maker)
+    agent, session, run = await service.initialize_workflow_run(
+        agent_name="cache-marking", input_data={"user_message": "hi"}
+    )
+    source = uuid4()
+
+    updated = await service.update_run(
+        run.id, output_data={"a": 1}, cached=True, cache_source_run_id=source
+    )
+
+    assert updated.cached is True
+    assert updated.cache_source_run_id == source

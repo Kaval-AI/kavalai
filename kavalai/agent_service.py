@@ -36,6 +36,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 from kavalai.db import (
+    CachedAnswerRow,
     Agent,
     ChatMessage,
     Feedback,
@@ -47,6 +48,7 @@ from kavalai.db import (
     json_array_length,
     json_typeof,
 )
+from kavalai.answer_cache import CachedAnswer
 from kavalai.feedback import (
     FeedbackAttachmentInfo,
     FeedbackDay,
@@ -929,6 +931,24 @@ def _update_agent(
     return changed
 
 
+def _utc(moment: datetime) -> datetime:
+    """``moment`` as an aware time; SQLite hands back naive UTC values."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _cached_answer(row: CachedAnswerRow) -> CachedAnswer:
+    return CachedAnswer(
+        output_data=row.output_data,
+        input_data=row.input_data,
+        agent_name=row.agent_name,
+        scope=row.scope,
+        fingerprint=row.fingerprint,
+        source_run_id=row.source_run_id,
+        created_at=_utc(row.created_at),
+        expires_at=_utc(row.expires_at),
+    )
+
+
 class AgentService:
     """Database operations for the agent runtime.
 
@@ -1111,12 +1131,16 @@ class AgentService:
         output_data: Optional[Dict] = None,
         context: Optional[Dict] = None,
         duration_seconds: Optional[float] = None,
+        cached: Optional[bool] = None,
+        cache_source_run_id: Optional[UUID] = None,
     ) -> Run:
         """Updates an existing run with its output, context and/or duration.
 
         Each argument left ``None`` keeps the stored value, so the engine can
         record the output at the end node and the duration in the same call,
         while a failure recording carries the context and duration only.
+        ``cached`` and ``cache_source_run_id`` mark a run whose output was
+        served from the answer cache.
         """
         async with self.session_maker() as session:
             stmt = select(Run).where(Run.id == run_id)
@@ -1130,9 +1154,107 @@ class AgentService:
                 run.context = to_plain(context)
             if duration_seconds is not None:
                 run.duration_seconds = duration_seconds
+            if cached is not None:
+                run.cached = cached
+            if cache_source_run_id is not None:
+                run.cache_source_run_id = cache_source_run_id
             await session.commit()
             await session.refresh(run)
             return run
+
+    async def get_cached_answer(self, key: str) -> Optional[CachedAnswer]:
+        """The answer-cache entry stored under ``key``, expired or not."""
+        async with self.session_maker() as session:
+            row = (
+                await session.execute(
+                    select(CachedAnswerRow).where(CachedAnswerRow.key == key)
+                )
+            ).scalar_one_or_none()
+            return _cached_answer(row) if row else None
+
+    async def set_cached_answer(self, key: str, entry: CachedAnswer) -> None:
+        """Store ``entry`` under ``key``, replacing the entry there.
+
+        The old row is deleted and the new one inserted in one transaction.
+        Two writers of one key can both find nothing to delete; the second
+        insert then violates the unique key and is tried once more, by which
+        time the first writer's row is there to replace.
+        """
+        try:
+            await self._replace_cached_answer(key, entry)
+        except IntegrityError:
+            await self._replace_cached_answer(key, entry)
+
+    async def _replace_cached_answer(self, key: str, entry: CachedAnswer) -> None:
+        async with self.session_maker() as session:
+            await session.execute(
+                delete(CachedAnswerRow).where(CachedAnswerRow.key == key)
+            )
+            session.add(
+                CachedAnswerRow(
+                    key=key,
+                    agent_name=entry.agent_name,
+                    scope=entry.scope,
+                    fingerprint=entry.fingerprint,
+                    input_data=to_plain(entry.input_data),
+                    output_data=to_plain(entry.output_data),
+                    source_run_id=entry.source_run_id,
+                    created_at=entry.created_at,
+                    expires_at=entry.expires_at,
+                )
+            )
+            await session.commit()
+
+    async def delete_cached_answer(self, key: str) -> None:
+        """Remove the answer-cache entry under ``key``, if there is one."""
+        await self._delete_cached_answers(CachedAnswerRow.key == key)
+
+    async def delete_cached_answers(self, agent_name: str, scope: Optional[str]) -> int:
+        """Remove an agent's cached answers of one scope and return how many.
+
+        ``scope`` is an ``external_id``, or ``None`` for the global scope. This
+        is the statement an erasure request for one user needs.
+        """
+        in_scope = (
+            CachedAnswerRow.scope.is_(None)
+            if scope is None
+            else CachedAnswerRow.scope == scope
+        )
+        return await self._delete_cached_answers(
+            CachedAnswerRow.agent_name == agent_name, in_scope
+        )
+
+    async def purge_cached_answers(self, before: Optional[datetime] = None) -> int:
+        """Remove the cached answers that expired by ``before`` (default: now).
+
+        Expired entries are never served, so this only reclaims space. It is
+        not part of :meth:`purge_sessions`: an entry's lifetime is its own.
+        """
+        before = before or datetime.now(timezone.utc)
+        return await self._delete_cached_answers(CachedAnswerRow.expires_at <= before)
+
+    async def _delete_cached_answers(self, *conditions: Any) -> int:
+        async with self.session_maker() as session:
+            result = await session.execute(delete(CachedAnswerRow).where(*conditions))
+            await session.commit()
+            return result.rowcount
+
+    async def list_cached_answers(
+        self, agent_name: Optional[str] = None, *, limit: int = 100, offset: int = 0
+    ) -> list[tuple[str, CachedAnswer]]:
+        """Cached answers as ``(key, entry)`` pairs, the newest first.
+
+        Expired entries that have not been purged are included; an entry says
+        when it expires.
+        """
+        stmt = select(CachedAnswerRow).order_by(
+            CachedAnswerRow.created_at.desc(), CachedAnswerRow.id
+        )
+        if agent_name is not None:
+            stmt = stmt.where(CachedAnswerRow.agent_name == agent_name)
+        async with self.session_maker() as session:
+            rows = (await session.execute(stmt.limit(limit).offset(offset))).scalars()
+            return [(row.key, _cached_answer(row)) for row in rows]
 
     async def get_history_value(self, session_id: UUID, key: str) -> Optional[Any]:
         """

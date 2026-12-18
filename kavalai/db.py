@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional, Union
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     Index,
     JSON,
     MetaData,
@@ -29,11 +30,13 @@ from sqlalchemy import (
     LargeBinary,
     Numeric,
     SmallInteger,
+    String,
     TypeDecorator,
     UniqueConstraint,
     Uuid,
     create_engine,
     event,
+    false,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID, JSONB
 from sqlalchemy.engine import Engine, make_url
@@ -208,7 +211,7 @@ def build_db_uri(
 # created with a different version are dropped and recreated on init.
 # 2: rag_index left the shared metadata (RAG backends self-provision).
 # 5: model_call_stats.session_id / run_id and the composite indexes.
-SQLITE_SCHEMA_VERSION = 8
+SQLITE_SCHEMA_VERSION = 9
 
 
 def _drop_all_sqlite_tables(connection) -> None:
@@ -787,6 +790,12 @@ class Run(Base):
     the run is in progress, for a run whose process died before it could
     record anything, and for every run written before this column existed.
     ``updated_at - created_at`` approximates it for those.
+
+    ``cached`` marks a run whose output was served from the answer cache
+    instead of being computed: the workflow was not walked and no model was
+    called. ``cache_source_run_id`` is then the run that produced the served
+    answer, when that run was recorded. It carries no foreign key, because a
+    cached answer may outlive the run it came from.
     """
 
     __tablename__ = "runs"
@@ -799,6 +808,10 @@ class Run(Base):
     output_data: Mapped[dict | None] = mapped_column(json_column())
     context: Mapped[dict | None] = mapped_column(json_column())
     duration_seconds: Mapped[float | None] = mapped_column(Numeric)
+    cached: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
+    cache_source_run_id: Mapped[UUID | None] = mapped_column(uuid_column(), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -813,6 +826,44 @@ class Run(Base):
         back_populates="run", cascade="all, delete-orphan", passive_deletes=True
     )
     chat_messages: Mapped[list["ChatMessage"]] = relationship(back_populates="run")
+
+
+class CachedAnswerRow(Base):
+    """One entry of the answer cache kept in the agent database.
+
+    Written and read through
+    :class:`~kavalai.answer_cache.DatabaseAnswerCache`; see
+    :class:`~kavalai.answer_cache.CachedAnswer` for the meaning of each field.
+    ``key`` is the digest the engine derives and is unique, so storing an
+    answer again replaces its row. ``scope`` is ``NULL`` for the global scope.
+
+    The row refers to nothing by foreign key. ``agent_name`` and
+    ``source_run_id`` are plain values: an entry's lifetime is its
+    ``expires_at``, not that of the conversation it was computed in, so a
+    purge of sessions leaves the table alone.
+    """
+
+    __tablename__ = "cached_answers"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_cached_answers_key"),
+        Index("ix_cached_answers_agent_name_scope", "agent_name", "scope"),
+        Index("ix_cached_answers_expires_at", "expires_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    scope: Mapped[str | None] = mapped_column(TEXT)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_data: Mapped[dict | None] = mapped_column(json_column())
+    output_data: Mapped[dict] = mapped_column(json_column(), nullable=False)
+    source_run_id: Mapped[UUID | None] = mapped_column(uuid_column())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
 
 
 class Task(Base):

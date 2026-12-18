@@ -31,16 +31,20 @@ import hashlib
 import json
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from kavalai.agent_service import AgentService
 
 __all__ = [
     "GLOBAL_SCOPE",
     "BaseAnswerCache",
     "CacheScope",
     "CachedAnswer",
+    "DatabaseAnswerCache",
     "GlobalScope",
     "MemoryAnswerCache",
     "answer_cache_key",
@@ -251,3 +255,40 @@ class MemoryAnswerCache(BaseAnswerCache):
         for key in keys:
             del self._entries[key]
         return len(keys)
+
+
+class DatabaseAnswerCache(BaseAnswerCache):
+    """Cached answers in the agent database, the engine's default store.
+
+    The entries are rows of ``cached_answers``, written through the
+    :class:`~kavalai.agent_service.AgentService` like every other runtime
+    record. They survive a restart, are shared by every process that uses the
+    database, and can be listed in the backoffice. The database has no expiry
+    of its own: an expired row stays, unserved, until :meth:`purge_expired`
+    removes it.
+    """
+
+    capabilities = frozenset({"delete_scope", "purge_expired", "list_entries"})
+
+    def __init__(self, agent_service: "AgentService") -> None:
+        self.agent_service = agent_service
+
+    async def get(self, key: str) -> Optional[CachedAnswer]:
+        return await self.agent_service.get_cached_answer(key)
+
+    async def set(self, key: str, entry: CachedAnswer) -> None:
+        await self.agent_service.set_cached_answer(key, entry)
+
+    async def delete(self, key: str) -> None:
+        await self.agent_service.delete_cached_answer(key)
+
+    async def delete_scope(self, agent_name: str, scope: Optional[str]) -> int:
+        return await self.agent_service.delete_cached_answers(agent_name, scope)
+
+    async def purge_expired(self) -> int:
+        return await self.agent_service.purge_cached_answers()
+
+    async def list_entries(
+        self, agent_name: Optional[str] = None, *, limit: int = 100
+    ) -> list[tuple[str, CachedAnswer]]:
+        return await self.agent_service.list_cached_answers(agent_name, limit=limit)
