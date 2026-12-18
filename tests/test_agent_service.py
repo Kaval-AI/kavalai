@@ -28,6 +28,7 @@ from kavalai.feedback import (
     FeedbackTargetNotFound,
 )
 from kavalai.llm_clients.base_client import ModelCallStat as PydModelCallStat
+from kavalai.migrate_db import migrate
 
 
 def _utc(moment: datetime) -> datetime:
@@ -72,18 +73,30 @@ async def _session_with_history(service, session_maker, agent, last_activity):
     return session
 
 
-@pytest.fixture(params=["postgres", "sqlite-compat"])
-def session_maker(request, agents_session_maker):
-    """The service, run against both session implementations.
+@pytest.fixture(scope="session")
+def aiosqlite_session_maker(tmp_path_factory):
+    """A SQLite file migrated by Alembic and opened through ``aiosqlite``: what
+    an agent server given ``KAVALAI_DB_URI=sqlite:///…`` runs on."""
+    uri = f"sqlite:///{tmp_path_factory.mktemp('agents') / 'agents.db'}"
+    migrate("agents", uri=uri)
+    return DatabaseManager().get_sessionmaker(uri=uri)
+
+
+@pytest.fixture(params=["postgres", "sqlite", "sqlite-compat"])
+def session_maker(request, agents_session_maker, aiosqlite_session_maker):
+    """The service, run against every session implementation.
 
     The browser leg matters: under Pyodide there is no greenlet and no
     ``aiosqlite``, so ``AgentService`` runs over ``AsyncSessionShim``, a
     hand-written facade. A method the service starts using but the shim never
     implemented does not fail here at import — it fails for a user, mid-session,
-    in the browser. Running the same suite over both keeps the facade honest.
+    in the browser. The ``sqlite`` leg is the same dialect over the real async
+    driver and a schema built by the migrations rather than ``create_all``.
     """
     if request.param == "postgres":
         return agents_session_maker
+    if request.param == "sqlite":
+        return aiosqlite_session_maker
     return DatabaseManager().get_sqlite_compat_sessionmaker()
 
 
@@ -1418,3 +1431,4 @@ async def test_a_run_served_from_the_cache_is_marked(session_maker):
 
     assert updated.cached is True
     assert updated.cache_source_run_id == source
+
