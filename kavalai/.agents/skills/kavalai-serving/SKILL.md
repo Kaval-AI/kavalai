@@ -382,12 +382,11 @@ active first, with counts and first/last message).
 ## Docker
 
 ```bash
-docker compose up postgres_db backoffice-migrations backoffice   # UI on :8000
+docker compose up postgres_db   # pgvector on :6543
 ```
 
-`docker-compose.yml` defines `postgres_db` (pgvector), `backoffice-migrations`,
-`backoffice`, and the optional `ollama` (11434), `crawl4ai` (11235) and
-`torproxy` services. The agent server is not in it: build
+`docker-compose.yml` defines only `postgres_db` (pgvector) and `crawl4ai`
+(11235); the backoffice and Ollama are not in it. Nor is the agent server: build
 `dockerfiles/agent.Dockerfile` and run the image with the entrypoint mode
 `agent-migrations` (needs `KAVALAI_DB_URI`, `KAVALAI_DB_SCHEMA`) and then
 `agent-server` (additionally `KAVALAI_AGENT_WORKFLOW_PATH`). The agent image
