@@ -16,6 +16,16 @@ from kavalai.llm_clients.base_client import (
     ModelStatsReceiver,
     OutputTruncatedError,
 )
+from tests.llm_clients.cache_cases import long_shared_prefix
+from tests.llm_clients.webgpu_page import (
+    ERRORS,
+    GPU_ADAPTER,
+    PROFILE,
+    REPLIES,
+    build_site,
+    chromium_arguments,
+    serve,
+)
 
 
 class Answer(BaseModel):
@@ -370,3 +380,130 @@ async def test_a_length_finish_raises_after_streaming_the_partial(monkeypatch):
     assert (caught.value.reason, caught.value.max_output_tokens) == ("length", 16)
     (stat,) = receiver.stats
     assert (stat.prompt_tokens, stat.completion_tokens) == (4, 16)
+
+
+# Live tests: the whole in-browser stack in headless Chromium over WebGPU
+
+
+@pytest.fixture(scope="module")
+async def demo_page(tmp_path_factory):
+    """The docs chatbot demo, open in a browser that has a WebGPU adapter."""
+    playwright = pytest.importorskip("playwright.async_api")
+    site = tmp_path_factory.mktemp("webgpu-site")
+    build_site(site)
+    with serve(site) as url:
+        async with playwright.async_playwright() as driver:
+            try:
+                context = await driver.chromium.launch_persistent_context(
+                    str(PROFILE), headless=True, args=chromium_arguments()
+                )
+            except Exception as error:
+                pytest.skip(f"Chromium could not start ({error})")
+            try:
+                page = context.pages[0] if context.pages else await context.new_page()
+                await page.goto(url)
+                if await page.evaluate(GPU_ADAPTER) is None:
+                    pytest.skip("This browser has no WebGPU adapter")
+                yield page
+            finally:
+                await context.close()
+
+
+# The first turn loads Pyodide, installs the wheel and downloads the model.
+FIRST_TURN_MS = 20 * 60 * 1000
+
+
+async def say(page, text):
+    """Send one chat message through the widget and return the reply."""
+    replies = await page.locator(REPLIES).count()
+    box = page.locator('#chatbot-chat [data-chat="input"]')
+    await box.fill(text)
+    await box.press("Enter")
+    await page.wait_for_function(
+        """([replies, errors, before]) =>
+            document.querySelectorAll(replies).length > before
+            || document.querySelector(errors) !== null""",
+        arg=[REPLIES, ERRORS, replies],
+        timeout=FIRST_TURN_MS,
+    )
+    errors = page.locator(ERRORS)
+    assert await errors.count() == 0, await errors.last.inner_text()
+    return await page.locator(REPLIES).last.inner_text()
+
+
+@pytest.mark.integration
+@pytest.mark.costly
+async def test_the_demo_chatbot_remembers_an_earlier_turn(demo_page):
+    """The run-in-browser acceptance check, in a real WebGPU browser.
+
+    It covers what ``tests/test_chatbot_demo.py`` cannot: the JavaScript
+    bridge, WebLLM loading the model, and the chat history reaching the model
+    on the second turn.
+    """
+    await say(demo_page, "Hi, I am John")
+
+    reply = await say(demo_page, "What is my name?")
+
+    assert "john" in reply.lower()
+
+
+PROBE = """
+import json
+
+import js
+
+from kavalai.llm_clients.base_client import (
+    ChatHistory,
+    ChatMessage,
+    LlmClientParameters,
+    ModelStatsReceiver,
+)
+from kavalai.llm_clients.browser_client import BrowserLLMClient
+
+
+class Stats(ModelStatsReceiver):
+    def __init__(self):
+        self.calls = []
+
+    def receive_model_stats(self, stats):
+        self.calls.append(stats)
+
+
+stats = Stats()
+client = BrowserLLMClient(
+    KAVAL_BROWSER_MODEL,
+    llm_client_parameters=LlmClientParameters(prompt_cache="short"),
+    model_stats_receiver=stats,
+)
+for question in ["Which gate does order 12 use?", "Which shelf holds order 30?"]:
+    await client.chat_completions(
+        chat_history=ChatHistory(
+            messages=[
+                ChatMessage(role="system", content=HANDBOOK),
+                ChatMessage(role="user", content=question),
+            ]
+        )
+    )
+js.window.kavalProbe = json.dumps(
+    [[call.prompt_tokens, call.cached_prompt_tokens] for call in stats.calls]
+)
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.costly
+async def test_browser_client_records_a_repeated_prompt_whole(demo_page):
+    """``prompt_cache`` reaches WebLLM as nothing; each call records its whole
+    input and no cached count, since the bridge reports none."""
+    code = f"HANDBOOK = {json.dumps(long_shared_prefix(40))}\n{PROBE}"
+
+    await demo_page.evaluate(
+        "code => KavalPlayground.mount('#probe', {code}).run()", code
+    )
+
+    probe = await demo_page.evaluate("window.kavalProbe || null")
+    assert probe, await demo_page.locator("#probe").inner_text()
+    (first, first_cached), (second, second_cached) = json.loads(probe)
+    assert first > 500
+    assert abs(second - first) < 50
+    assert first_cached is None and second_cached is None
