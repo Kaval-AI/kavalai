@@ -16,7 +16,7 @@ limitations under the License.
 
 import os
 import time
-from typing import Optional, Type
+from typing import Any, Optional, Type
 
 import ollama
 from pydantic import BaseModel
@@ -108,8 +108,7 @@ class OllamaClient(BaseLlmClient):
             # models happily satisfy with an object of the wrong shape.
             call_kwargs["format"] = response_model.model_json_schema()
 
-        prompt_tokens = 0
-        completion_tokens = 0
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
         done_reason = None
         full_response = ""
 
@@ -122,8 +121,7 @@ class OllamaClient(BaseLlmClient):
                 await value_streamer.stream_partial(delta)
 
             if chunk.get("done"):
-                prompt_tokens = chunk.get("prompt_eval_count", 0)
-                completion_tokens = chunk.get("eval_count", 0)
+                usage = usage_counts(chunk)
                 done_reason = chunk.get("done_reason")
 
         if done_reason == "length":
@@ -131,8 +129,7 @@ class OllamaClient(BaseLlmClient):
                 done_reason,
                 full_response,
                 request_data=call_kwargs,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+                **usage,
             )
 
         await value_streamer.stream_complete()
@@ -140,6 +137,13 @@ class OllamaClient(BaseLlmClient):
             request_data=call_kwargs,
             response_data=full_response,
             started=start_time,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+            **usage,
         )
+
+
+def usage_counts(chunk: Any) -> dict[str, Any]:
+    """The token counts of a final chat chunk, named as a model call stat."""
+    return {
+        "prompt_tokens": chunk.get("prompt_eval_count", 0),
+        "completion_tokens": chunk.get("eval_count", 0),
+    }

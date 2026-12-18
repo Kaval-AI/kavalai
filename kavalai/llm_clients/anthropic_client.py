@@ -132,8 +132,7 @@ class AnthropicClient(BaseLlmClient):
         if output_config:
             call_kwargs["output_config"] = output_config
 
-        prompt_tokens = 0
-        completion_tokens = 0
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
         full_response = ""
 
         async with self.client.messages.stream(**call_kwargs) as stream:
@@ -147,16 +146,8 @@ class AnthropicClient(BaseLlmClient):
             raise LlmClientException(
                 f"Anthropic model '{self.model}' refused to generate a response."
             )
-        cached_prompt_tokens = None
         if final_message.usage:
-            usage = final_message.usage
-            prompt_tokens = usage.input_tokens
-            completion_tokens = usage.output_tokens
-            # Cache reads are billed at a fraction of fresh input; cache writes
-            # cost a premium. Both are input tokens, so record them together.
-            cached_prompt_tokens = (
-                getattr(usage, "cache_read_input_tokens", 0) or 0
-            ) + (getattr(usage, "cache_creation_input_tokens", 0) or 0) or None
+            usage = usage_counts(final_message.usage)
 
         if final_message.stop_reason == "max_tokens":
             raise self._output_truncated(
@@ -164,9 +155,7 @@ class AnthropicClient(BaseLlmClient):
                 full_response,
                 max_output_tokens=call_kwargs["max_tokens"],
                 request_data=call_kwargs,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached_prompt_tokens=cached_prompt_tokens,
+                **usage,
             )
         if final_message.stop_reason == "model_context_window_exceeded":
             raise LlmClientException(
@@ -179,10 +168,23 @@ class AnthropicClient(BaseLlmClient):
             request_data=call_kwargs,
             response_data=full_response,
             started=start_time,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            cached_prompt_tokens=cached_prompt_tokens,
+            **usage,
         )
+
+
+def usage_counts(usage: Any) -> dict[str, Any]:
+    """The token counts of a Messages API ``usage``, named as a model call stat.
+
+    Cache reads are billed at a fraction of fresh input and cache writes at a
+    premium. Both are input tokens, so they are recorded together.
+    """
+    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    return {
+        "prompt_tokens": usage.input_tokens,
+        "completion_tokens": usage.output_tokens,
+        "cached_prompt_tokens": (cache_read + cache_write) or None,
+    }
 
 
 def convert_messages(
