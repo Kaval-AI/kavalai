@@ -250,9 +250,7 @@ async def test_agent_node_tool_calls_are_children_of_the_node(recorder):
     ]
     step = {
         "instructions": "call the tool",
-        "tool_calls": [
-            {"name": "python://greet", "args": {"name": "Sam"}}
-        ],
+        "tool_calls": [{"name": "python://greet", "args": {"name": "Sam"}}],
         "output": None,
     }
     final = {"instructions": "done", "tool_calls": [], "output": ANSWER}
@@ -498,6 +496,7 @@ def test_model_call_span_covers_the_reported_duration(recorder):
             prompt_tokens=10,
             completion_tokens=3,
             cached_prompt_tokens=4,
+            cache_write_prompt_tokens=6,
             reasoning_tokens=2,
             duration_seconds=1.5,
         )
@@ -506,6 +505,7 @@ def test_model_call_span_covers_the_reported_duration(recorder):
     assert chat.end_time - chat.start_time == 1_500_000_000
     assert "gen_ai.provider.name" not in chat.attributes
     assert chat.attributes["gen_ai.usage.cache_read.input_tokens"] == 4
+    assert chat.attributes["gen_ai.usage.cache_creation.input_tokens"] == 6
     assert chat.attributes["gen_ai.usage.reasoning.output_tokens"] == 2
 
 

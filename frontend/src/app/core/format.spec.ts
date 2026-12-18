@@ -13,7 +13,19 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { formatDuration, shortId } from './format';
+import { cacheHint, formatDuration, shortId } from './format';
+
+describe('cacheHint', () => {
+  it('names the input read from the cache and the input written to it', () => {
+    expect(cacheHint(1512, 64)).toBe('1,512 cached · 64 written to cache');
+  });
+
+  it('leaves out a part that is zero or unknown', () => {
+    expect(cacheHint(512, 0)).toBe('512 cached');
+    expect(cacheHint(null, 64)).toBe('64 written to cache');
+    expect(cacheHint(0, undefined)).toBe('');
+  });
+});
 
 describe('formatDuration', () => {
   it('writes milliseconds below a second', () => {

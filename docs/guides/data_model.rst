@@ -327,6 +327,10 @@ indexing job, ``StatsBridge(task_logger, agent_id)`` as the RAG service's
    * - ``cached_prompt_tokens``
      - The subset of ``prompt_tokens`` served from the provider's cache, which
        is billed at a fraction of fresh input.
+   * - ``cache_write_prompt_tokens``
+     - The subset of ``prompt_tokens`` written to the provider's cache, which
+       is billed at a premium by the providers that charge for the write.
+       ``NULL`` when the provider reports no write count.
    * - ``reasoning_tokens``
      - The subset of ``completion_tokens`` spent on reasoning the caller never
        sees.

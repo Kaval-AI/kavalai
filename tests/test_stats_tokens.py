@@ -22,6 +22,7 @@ async def test_stats_with_tokens_and_models(agents_db: AsyncSession):
             "prompt_tokens": 100,
             "completion_tokens": 50,
             "cached_prompt_tokens": 40,
+            "cache_write_prompt_tokens": 25,
         },
     )
 
@@ -74,6 +75,9 @@ async def test_stats_with_tokens_and_models(agents_db: AsyncSession):
     gpt4_today = next(d for d in daily["llm"]["gpt-4"] if d["date"] == today_str)
     assert gpt4_today["prompt_tokens"] == 100
     assert gpt4_today["completion_tokens"] == 50
+    assert gpt4_today["cached_prompt_tokens"] == 40
+    assert gpt4_today["cache_write_prompt_tokens"] == 25
+    assert daily["llm"]["gpt-4"][0]["cache_write_prompt_tokens"] == 0
 
     embedding_today = next(
         d

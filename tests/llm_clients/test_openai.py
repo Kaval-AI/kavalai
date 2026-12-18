@@ -1,9 +1,10 @@
 import os
 import pytest
 import json
+from types import SimpleNamespace
 from pydantic import BaseModel
 
-from kavalai.llm_clients.openai_client import OpenAIClient
+from kavalai.llm_clients.openai_client import OpenAIClient, usage_counts
 from kavalai.llm_clients.base_client import (
     ChatHistory,
     ChatMessage,
@@ -441,3 +442,27 @@ async def test_openai_reasoning_can_spend_the_whole_cap():
     error = await streamed_text_over_the_cap_raises(client, stats, cap=16)
     assert error.partial_output == ""
     assert "No visible output was produced" in str(error)
+
+
+def test_usage_counts_separate_cache_reads_from_cache_writes():
+    """Both are part of ``input_tokens``; a model that bills writes reports them."""
+    reported = SimpleNamespace(
+        input_tokens=2000,
+        output_tokens=40,
+        input_tokens_details=SimpleNamespace(
+            cached_tokens=1500, cache_write_tokens=300
+        ),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=12),
+    )
+
+    assert usage_counts(reported) == {
+        "prompt_tokens": 2000,
+        "completion_tokens": 40,
+        "cached_prompt_tokens": 1500,
+        "cache_write_prompt_tokens": 300,
+        "reasoning_tokens": 12,
+    }
+
+
+def test_usage_counts_without_a_write_count_leave_it_unset():
+    assert usage_counts(usage())["cache_write_prompt_tokens"] is None

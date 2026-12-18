@@ -61,13 +61,20 @@ CREATE TABLE IF NOT EXISTS model_call_stats (
     completion_tokens INTEGER,
     total_tokens INTEGER,
     cached_prompt_tokens INTEGER,
+    cache_write_prompt_tokens INTEGER,
     reasoning_tokens INTEGER,
     batch_size INTEGER,
     duration_seconds REAL
 );
 """
 
-_ADDED_COLUMNS = {"model_call_stats": ("session_id", "run_id")}
+_ADDED_COLUMNS = {
+    "model_call_stats": {
+        "session_id": "TEXT",
+        "run_id": "TEXT",
+        "cache_write_prompt_tokens": "INTEGER",
+    }
+}
 
 
 def _dumps(value: Any) -> Optional[str]:
@@ -124,10 +131,10 @@ class SqliteTaskLogger(TaskLogger):
         for table, columns in _ADDED_COLUMNS.items():
             async with conn.execute(f"PRAGMA table_info({table})") as cursor:
                 existing = {row["name"] for row in await cursor.fetchall()}
-            for column in columns:
+            for column, sql_type in columns.items():
                 if column not in existing:
                     await conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {column} TEXT"  # nosec B608
+                        f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"  # nosec B608
                     )
 
     async def write_node(
@@ -185,9 +192,9 @@ class SqliteTaskLogger(TaskLogger):
             "INSERT INTO model_call_stats (id, call_type, model, agent_id, "
             "session_id, run_id, request_data, response_data, response_code, "
             "prompt_tokens, completion_tokens, total_tokens, "
-            "cached_prompt_tokens, reasoning_tokens, batch_size, "
-            "duration_seconds) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cached_prompt_tokens, cache_write_prompt_tokens, "
+            "reasoning_tokens, batch_size, duration_seconds) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 str(uuid4()),
                 stats.call_type,
@@ -202,6 +209,7 @@ class SqliteTaskLogger(TaskLogger):
                 stats.completion_tokens,
                 stats.total_tokens,
                 stats.cached_prompt_tokens,
+                stats.cache_write_prompt_tokens,
                 stats.reasoning_tokens,
                 stats.batch_size,
                 stats.duration_seconds,

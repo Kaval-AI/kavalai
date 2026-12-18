@@ -107,6 +107,7 @@ def as_model_call_stat(stats: Any) -> ModelCallStat:
         completion_tokens=getattr(stats, "completion_tokens", None),
         total_tokens=getattr(stats, "total_tokens", None),
         cached_prompt_tokens=getattr(stats, "cached_prompt_tokens", None),
+        cache_write_prompt_tokens=getattr(stats, "cache_write_prompt_tokens", None),
         reasoning_tokens=getattr(stats, "reasoning_tokens", None),
         batch_size=getattr(stats, "batch_size", None),
         duration_seconds=float(duration) if duration is not None else None,
@@ -375,12 +376,16 @@ class TokenAccumulator(ModelStatsReceiver):
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.total_tokens = 0
+        self.cached_prompt_tokens = 0
+        self.cache_write_prompt_tokens = 0
 
     def receive_model_stats(self, stats: ModelCallStat) -> None:
         self.model_calls += 1
         self.prompt_tokens += stats.prompt_tokens or 0
         self.completion_tokens += stats.completion_tokens or 0
         self.total_tokens += stats.total_tokens or 0
+        self.cached_prompt_tokens += stats.cached_prompt_tokens or 0
+        self.cache_write_prompt_tokens += stats.cache_write_prompt_tokens or 0
         if self.task_logger is not None:
             self.task_logger.log_model_call(
                 stats, self.agent_id, session_id=self.session_id, run_id=self.run_id
@@ -389,10 +394,21 @@ class TokenAccumulator(ModelStatsReceiver):
             self.telemetry.model_call(stats)
 
     def summary(self) -> dict:
-        """Return the aggregated token counts as a plain dict."""
-        return {
+        """Return the aggregated token counts as a plain dict.
+
+        ``cached_prompt_tokens`` and ``cache_write_prompt_tokens`` — the parts
+        of ``prompt_tokens`` read from and written to a provider's prompt
+        cache — are present only when a call of the run reported one, so a
+        run that used no cache reports the four counts it always has.
+        """
+        usage = {
             "model_calls": self.model_calls,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
         }
+        if self.cached_prompt_tokens:
+            usage["cached_prompt_tokens"] = self.cached_prompt_tokens
+        if self.cache_write_prompt_tokens:
+            usage["cache_write_prompt_tokens"] = self.cache_write_prompt_tokens
+        return usage

@@ -114,9 +114,27 @@ Added
   are declared for type checkers, so a misspelt import from ``kavalai`` is an
   error rather than ``Any``.
 
+* **Cache writes are counted.** A model call records
+  ``cache_write_prompt_tokens`` — the input written to the provider's prompt
+  cache, which Anthropic and the newer OpenAI models bill at a premium —
+  beside ``cached_prompt_tokens``, the input read from it. Both are parts of
+  ``prompt_tokens``. The count is stored in ``model_call_stats``, summed by
+  ``summarise_model_calls`` and the daily statistics, exported as
+  ``gen_ai.usage.cache_creation.input_tokens`` and shown on the Model Calls
+  page. A run's ``token_usage`` gains ``cached_prompt_tokens`` and
+  ``cache_write_prompt_tokens`` when one of its calls used a prompt cache.
+
 Changed
 ^^^^^^^
 
+* **``prompt_tokens`` of an Anthropic call is the whole input.** Anthropic
+  reports the input in three parts, and the client recorded only the part
+  that was neither read from the prompt cache nor written to it, with reads
+  and writes added together as ``cached_prompt_tokens``. The recorded
+  ``prompt_tokens`` is now the sum of the three, as it is for every other
+  provider, and ``cached_prompt_tokens`` holds the reads alone. Nothing
+  changes for a call that used no cache, which was every call unless a caller
+  had enabled caching itself.
 * **The backoffice front end has a new look and a sidebar.** It takes the
   design of the kavalapp console: a top bar with the user menu, a sidebar
   with a project switcher above the pages of the active project, and one
@@ -205,8 +223,11 @@ Upgrading
 ^^^^^^^^^
 
 * Run ``python -m kavalai.migrate_db agents`` (revision 0007 adds the
-  ``feedback`` and ``feedback_attachments`` tables). A browser store is
-  recreated, since ``SQLITE_SCHEMA_VERSION`` is now 7.
+  ``feedback`` and ``feedback_attachments`` tables; revision 0008 adds
+  ``model_call_stats.cache_write_prompt_tokens``, nullable and not
+  backfilled). A browser store is recreated, since
+  ``SQLITE_SCHEMA_VERSION`` is now 8. A file written by ``SqliteTaskLogger``
+  gains the column when it is next opened.
 * Run ``python -m kavalai.migrate_db backoffice`` (revision 0005 adds
   ``users.password_hash``; revision 0006 the ``provider_credentials``
   table; revision 0007 the analysis tables). Existing users keep signing in through Google until they are given

@@ -113,6 +113,7 @@ class ModelCallTotals(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_prompt_tokens: int = 0
+    cache_write_prompt_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
     average_seconds: float | None = None
@@ -194,8 +195,23 @@ def _model_call_filters(
     return filters
 
 
+_SUMMED_TOKEN_COUNTS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_prompt_tokens",
+    "cache_write_prompt_tokens",
+    "reasoning_tokens",
+    "total_tokens",
+)
+
+
 def _model_call_sums() -> list[Any]:
-    """The aggregate columns of a :class:`ModelCallTotals`, in its order."""
+    """The aggregate columns of a :class:`ModelCallTotals`.
+
+    The call count and the failures come first, then one sum per name in
+    ``_SUMMED_TOKEN_COUNTS``, then the average duration; :func:`_totals` reads
+    a row back in the same order.
+    """
     failed = case(
         (
             ModelCallStat.response_code.is_not(None)
@@ -210,25 +226,20 @@ def _model_call_sums() -> list[Any]:
     return [
         func.count(ModelCallStat.id),
         func.coalesce(func.sum(failed), 0),
-        func.coalesce(func.sum(ModelCallStat.prompt_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.completion_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.cached_prompt_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.reasoning_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.total_tokens), 0),
+        *[
+            func.coalesce(func.sum(getattr(ModelCallStat, name)), 0)
+            for name in _SUMMED_TOKEN_COUNTS
+        ],
         func.avg(ModelCallStat.duration_seconds),
     ]
 
 
 def _totals(row: Any) -> Dict[str, Any]:
-    calls, errors, prompt, completion, cached, reasoning, total, average = row
+    calls, errors, *sums, average = row
     return {
         "calls": int(calls),
         "errors": int(errors),
-        "prompt_tokens": int(prompt),
-        "completion_tokens": int(completion),
-        "cached_prompt_tokens": int(cached),
-        "reasoning_tokens": int(reasoning),
-        "total_tokens": int(total),
+        **{name: int(value) for name, value in zip(_SUMMED_TOKEN_COUNTS, sums)},
         "average_seconds": float(average) if average is not None else None,
     }
 
@@ -253,6 +264,7 @@ def _orm_stat(stats: Any) -> ModelCallStat:
         completion_tokens=stats.completion_tokens,
         total_tokens=stats.total_tokens,
         cached_prompt_tokens=stats.cached_prompt_tokens,
+        cache_write_prompt_tokens=stats.cache_write_prompt_tokens,
         reasoning_tokens=stats.reasoning_tokens,
         batch_size=stats.batch_size,
         duration_seconds=stats.duration_seconds,

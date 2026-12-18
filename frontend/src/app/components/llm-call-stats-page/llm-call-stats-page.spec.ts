@@ -31,13 +31,14 @@ const SUMMARY: LLMCallSummary = {
     prompt_tokens: 3729,
     completion_tokens: 394,
     cached_prompt_tokens: 120,
+    cache_write_prompt_tokens: 40,
     reasoning_tokens: 31,
     total_tokens: 4130,
     average_seconds: 2.1,
   },
   by_model: [
-    { model: 'scaleway/glm-5.3', call_type: 'llm', calls: 2, prompt_tokens: 3729, completion_tokens: 394, cached_prompt_tokens: 120, reasoning_tokens: 31, total_tokens: 4123, errors: 1, average_seconds: 2.5 },
-    { model: 'fastembed/bge', call_type: 'embedding', calls: 1, prompt_tokens: 7, completion_tokens: 0, cached_prompt_tokens: 0, reasoning_tokens: 0, total_tokens: 7, errors: 0, average_seconds: 0.4 },
+    { model: 'scaleway/glm-5.3', call_type: 'llm', calls: 2, prompt_tokens: 3729, completion_tokens: 394, cached_prompt_tokens: 120, cache_write_prompt_tokens: 40, reasoning_tokens: 31, total_tokens: 4123, errors: 1, average_seconds: 2.5 },
+    { model: 'fastembed/bge', call_type: 'embedding', calls: 1, prompt_tokens: 7, completion_tokens: 0, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, reasoning_tokens: 0, total_tokens: 7, errors: 0, average_seconds: 0.4 },
   ],
   by_day: [
     { date: '2026-11-22', calls: 1, prompt_tokens: 1000, completion_tokens: 100, embedding_tokens: 0 },
@@ -58,6 +59,7 @@ describe('LlmCallStatsPage', () => {
     session_id: 's1-conv-0000-2222',
     agent_id: 'a1-agent-000-3333',
     cached_prompt_tokens: 512,
+    cache_write_prompt_tokens: 64,
     reasoning_tokens: 31,
     request_data: JSON.stringify({
       model: 'glm-5.3',
@@ -77,6 +79,7 @@ describe('LlmCallStatsPage', () => {
     agent_id: null,
     response_code: 429,
     cached_prompt_tokens: null,
+    cache_write_prompt_tokens: null,
     reasoning_tokens: null,
     prompt_tokens: null,
     completion_tokens: null,
@@ -251,7 +254,7 @@ describe('LlmCallStatsPage', () => {
     expect(el.querySelector('.calls-layout')!.classList).toContain('with-detail');
     expect(query('call-detail')!.textContent).toContain('scaleway/glm-5.3');
     expect(stat('Duration').value).toBe('2.5 s');
-    expect(stat('Tokens in')).toEqual({ value: '861', hint: '512 cached' });
+    expect(stat('Tokens in')).toEqual({ value: '861', hint: '512 cached · 64 written to cache' });
     expect(stat('Tokens out')).toEqual({ value: '189', hint: '31 reasoning' });
     expect(stat('Total').value).toBe('1,050');
     expect(query<HTMLAnchorElement>('run-link')!.getAttribute('href')).toBe(
@@ -400,7 +403,7 @@ describe('LlmCallStatsPage', () => {
       await render();
       const totals = query('usage-totals')!.textContent!;
       expect(totals).toContain('3,729');
-      expect(totals).toContain('120 cached');
+      expect(totals).toContain('120 cached · 40 written to cache');
       expect(totals).toContain('31 reasoning');
       expect(totals).toContain('1 failed');
       expect(totals).toContain('2.1 s');

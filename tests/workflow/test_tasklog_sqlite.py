@@ -148,22 +148,49 @@ async def test_token_accumulator_aggregates_and_forwards(task_logger):
     acc = TokenAccumulator(task_logger, agent_id="a1")
     acc.receive_model_stats(
         ModelCallStat(
-            call_type="llm", prompt_tokens=10, completion_tokens=5, total_tokens=15
+            call_type="llm",
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+            cached_prompt_tokens=4,
+            cache_write_prompt_tokens=3,
+            reasoning_tokens=1,
         )
     )
     acc.receive_model_stats(
         ModelCallStat(call_type="llm", prompt_tokens=2, total_tokens=2)
-    )  # missing completion_tokens counts as 0
+    )  # a count the call does not report adds nothing
     assert acc.summary() == {
         "model_calls": 2,
         "prompt_tokens": 12,
         "completion_tokens": 5,
         "total_tokens": 17,
+        "cached_prompt_tokens": 4,
+        "cache_write_prompt_tokens": 3,
     }
     # Each call was also forwarded to the task logger.
     await task_logger.flush()
     rows = await _fetchall(task_logger, "SELECT agent_id FROM model_call_stats")
     assert len(rows) == 2 and all(r["agent_id"] == "a1" for r in rows)
+
+
+def test_a_run_that_used_no_prompt_cache_reports_no_cache_counts():
+    acc = TokenAccumulator()
+    acc.receive_model_stats(
+        ModelCallStat(
+            call_type="llm",
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+            cached_prompt_tokens=0,
+        )
+    )
+    assert acc.summary() == {
+        "model_calls": 1,
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "total_tokens": 15,
+    }
 
 
 def test_token_accumulator_without_logger():
@@ -246,6 +273,7 @@ async def test_logged_rows_can_be_read_back_without_sql():
                 completion_tokens=4,
                 total_tokens=14,
                 cached_prompt_tokens=8,
+                cache_write_prompt_tokens=6,
                 response_code=200,
             ),
             agent_id="a",
@@ -267,6 +295,7 @@ async def test_logged_rows_can_be_read_back_without_sql():
         (call,) = await logger.get_model_calls()
         assert call["model"] == "openai/gpt-4o-mini"
         assert call["cached_prompt_tokens"] == 8
+        assert call["cache_write_prompt_tokens"] == 6
         assert call["response_code"] == 200
     finally:
         await logger.close()
@@ -353,15 +382,23 @@ async def test_a_file_from_an_older_version_gains_the_new_columns(tmp_path):
 
     logger = SqliteTaskLogger(path)
     try:
-        logger.log_model_call(a_model_call(), "a1", session_id="s1", run_id="r1")
+        logger.log_model_call(
+            a_model_call(cache_write_prompt_tokens=5),
+            "a1",
+            session_id="s1",
+            run_id="r1",
+        )
         rows = {row["id"]: row for row in await logger.get_model_calls()}
     finally:
         await logger.close()
 
     old = rows.pop("old")
     assert (old["session_id"], old["run_id"], old["total_tokens"]) == (None, None, 9)
+    assert old["cache_write_prompt_tokens"] is None
     ((_, new),) = rows.items()
     assert (new["session_id"], new["run_id"]) == ("s1", "r1")
+    # The added count column is numeric, not text.
+    assert new["cache_write_prompt_tokens"] == 5
 
     # Opened again, the file has nothing left to add.
     reopened = SqliteTaskLogger(path)

@@ -93,6 +93,17 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class ModelCallStat(BaseModel):
+    """What one model call cost and returned.
+
+    ``prompt_tokens`` is the whole input of the call on every provider, and
+    ``completion_tokens`` the whole output. The remaining counts are subsets,
+    present when the provider reports them: ``cached_prompt_tokens`` is the
+    input read from the provider's prompt cache, ``cache_write_prompt_tokens``
+    the input written to it, and ``reasoning_tokens`` the output spent on
+    reasoning. A provider bills each subset at a rate of its own, which is why
+    they are kept apart.
+    """
+
     call_type: Literal["llm", "embedding"]
     model: Optional[str] = None
     request_data: Optional[str] = None
@@ -101,8 +112,8 @@ class ModelCallStat(BaseModel):
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
-    # Subsets of the two counts above, when the provider reports them.
     cached_prompt_tokens: Optional[int] = None
+    cache_write_prompt_tokens: Optional[int] = None
     reasoning_tokens: Optional[int] = None
     batch_size: Optional[int] = None
     duration_seconds: Optional[float] = None
@@ -180,6 +191,7 @@ class OutputTruncatedError(LlmClientException):
         prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
+        cache_write_prompt_tokens: Optional[int] = None,
         reasoning_tokens: Optional[int] = None,
     ) -> None:
         self.model = model
@@ -190,6 +202,7 @@ class OutputTruncatedError(LlmClientException):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.cached_prompt_tokens = cached_prompt_tokens
+        self.cache_write_prompt_tokens = cache_write_prompt_tokens
         self.reasoning_tokens = reasoning_tokens
         super().__init__(self._describe())
 
@@ -223,6 +236,7 @@ def _truncated_call_fields(error: OutputTruncatedError) -> dict:
         "prompt_tokens": error.prompt_tokens,
         "completion_tokens": error.completion_tokens,
         "cached_prompt_tokens": error.cached_prompt_tokens,
+        "cache_write_prompt_tokens": error.cache_write_prompt_tokens,
         "reasoning_tokens": error.reasoning_tokens,
     }
     if error.prompt_tokens is not None and error.completion_tokens is not None:
@@ -478,6 +492,7 @@ class BaseLlmClient:
         completion_tokens: int,
         total_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
+        cache_write_prompt_tokens: Optional[int] = None,
         reasoning_tokens: Optional[int] = None,
     ) -> None:
         """Record a successful completion.
@@ -501,6 +516,7 @@ class BaseLlmClient:
                     else total_tokens
                 ),
                 cached_prompt_tokens=cached_prompt_tokens,
+                cache_write_prompt_tokens=cache_write_prompt_tokens,
                 reasoning_tokens=reasoning_tokens,
                 response_code=200,
             )

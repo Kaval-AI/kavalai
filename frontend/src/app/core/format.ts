@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-/** How the backoffice writes a duration and an identifier, on every page. */
+/** How the backoffice writes a duration, an identifier and a cache hint, on every page. */
 
 /**
  * A duration in seconds as the backoffice writes it: milliseconds below a
@@ -28,6 +28,18 @@ export function formatDuration(seconds: number | null | undefined): string {
   const minutes = Math.floor(seconds / 60);
   const rest = Math.round(seconds - minutes * 60);
   return `${minutes} min ${rest} s`;
+}
+
+/**
+ * How much of a call's input went through the provider's prompt cache:
+ * "512 cached · 64 written to cache". A part that is zero or unknown is left
+ * out, and with neither the hint is empty.
+ */
+export function cacheHint(read: number | null | undefined, written: number | null | undefined): string {
+  const parts: string[] = [];
+  if (read) parts.push(`${read.toLocaleString('en-US')} cached`);
+  if (written) parts.push(`${written.toLocaleString('en-US')} written to cache`);
+  return parts.join(' · ');
 }
 
 /** The first eight characters of an identifier; the full value goes in `title`. */

@@ -208,7 +208,7 @@ def build_db_uri(
 # created with a different version are dropped and recreated on init.
 # 2: rag_index left the shared metadata (RAG backends self-provision).
 # 5: model_call_stats.session_id / run_id and the composite indexes.
-SQLITE_SCHEMA_VERSION = 7
+SQLITE_SCHEMA_VERSION = 8
 
 
 def _drop_all_sqlite_tables(connection) -> None:
@@ -675,9 +675,14 @@ class ModelCallStat(Base):
     tokens — so any figure here would come from a price table the library would
     have to keep current, and cached input tokens are priced differently enough
     that a total derived from ``prompt_tokens`` alone would be wrong by a
-    multiple. ``cached_prompt_tokens`` and ``reasoning_tokens`` are stored
-    instead, which is what makes cost computable downstream (e.g. with
-    ``genai-prices``) from a row like this one.
+    multiple. ``cached_prompt_tokens``, ``cache_write_prompt_tokens`` and
+    ``reasoning_tokens`` are stored instead, which is what makes cost
+    computable downstream (e.g. with ``genai-prices``) from a row like this
+    one. The first two are subsets of ``prompt_tokens`` — the input read from
+    the provider's prompt cache, billed at a fraction of fresh input, and the
+    input written to it, billed at a premium — and the third is the part of
+    ``completion_tokens`` the user never sees. Each is ``NULL`` when the
+    provider does not report it.
 
     ``agent_id``, ``session_id`` and ``run_id`` attribute the call to the run
     that made it, so cost per run and per conversation is a query. None of
@@ -705,10 +710,8 @@ class ModelCallStat(Base):
     total_tokens: Mapped[int | None] = mapped_column(Integer)
     batch_size: Mapped[int | None] = mapped_column(Integer)
     duration_seconds: Mapped[float | None] = mapped_column(Numeric(10, 6))
-    # Subsets of prompt_tokens / completion_tokens respectively, when the
-    # provider reports them: cached input is billed at a fraction of fresh
-    # input, and reasoning tokens are output tokens the user never sees.
     cached_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    cache_write_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

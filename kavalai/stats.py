@@ -209,6 +209,9 @@ async def get_daily_stats(
             func.sum(ModelCallStat.completion_tokens).label("completion_tokens"),
             func.sum(ModelCallStat.total_tokens).label("total_tokens"),
             func.sum(ModelCallStat.cached_prompt_tokens).label("cached_prompt_tokens"),
+            func.sum(ModelCallStat.cache_write_prompt_tokens).label(
+                "cache_write_prompt_tokens"
+            ),
             func.sum(ModelCallStat.reasoning_tokens).label("reasoning_tokens"),
             func.sum(ModelCallStat.batch_size).label("batch_size"),
         ).where(
@@ -229,6 +232,7 @@ async def get_daily_stats(
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
                 "cached_prompt_tokens": int(row.cached_prompt_tokens or 0),
+                "cache_write_prompt_tokens": int(row.cache_write_prompt_tokens or 0),
                 "reasoning_tokens": int(row.reasoning_tokens or 0),
                 "batch_size": int(row.batch_size or 0),
             }
@@ -269,6 +273,7 @@ async def get_daily_stats(
                     "completion_tokens": 0,
                     "total_tokens": 0,
                     "cached_prompt_tokens": 0,
+                    "cache_write_prompt_tokens": 0,
                     "reasoning_tokens": 0,
                     "batch_size": 0,
                 },

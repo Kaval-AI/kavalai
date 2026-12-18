@@ -175,15 +175,18 @@ class AnthropicClient(BaseLlmClient):
 def usage_counts(usage: Any) -> dict[str, Any]:
     """The token counts of a Messages API ``usage``, named as a model call stat.
 
-    Cache reads are billed at a fraction of fresh input and cache writes at a
-    premium. Both are input tokens, so they are recorded together.
+    Anthropic reports the input in three disjoint parts: ``input_tokens`` is
+    only what was neither read from the prompt cache nor written to it. The
+    recorded ``prompt_tokens`` is the sum of the three, so that it means the
+    whole input, as it does for every other provider.
     """
-    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    cache_write = getattr(usage, "cache_creation_input_tokens", None)
     return {
-        "prompt_tokens": usage.input_tokens,
+        "prompt_tokens": usage.input_tokens + (cache_read or 0) + (cache_write or 0),
         "completion_tokens": usage.output_tokens,
-        "cached_prompt_tokens": (cache_read + cache_write) or None,
+        "cached_prompt_tokens": cache_read,
+        "cache_write_prompt_tokens": cache_write,
     }
 
 

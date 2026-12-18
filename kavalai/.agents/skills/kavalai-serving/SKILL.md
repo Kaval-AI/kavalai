@@ -290,7 +290,9 @@ a trace instead of a suspiciously healthy table.
 Providers return tokens, not money, and cached input is priced differently
 enough that a derived total would be wrong rather than merely stale. Do not add
 one; compute cost outside, from the token columns
-(`cached_prompt_tokens` and `reasoning_tokens` are there).
+(`cached_prompt_tokens`, `cache_write_prompt_tokens` and `reasoning_tokens`
+are there; the first two are parts of `prompt_tokens`, which is the whole
+input on every provider).
 
 **Every model call row carries `agent_id`, `session_id` and `run_id`** —
 indexed, without foreign keys — so cost per run or per conversation is a

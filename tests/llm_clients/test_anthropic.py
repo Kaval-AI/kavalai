@@ -1,6 +1,7 @@
 import os
 import pytest
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from pydantic import BaseModel
 
@@ -9,6 +10,7 @@ from kavalai.llm_clients.anthropic_client import (
     DEFAULT_MAX_TOKENS,
     convert_messages,
     forbid_additional_properties,
+    usage_counts,
 )
 from kavalai.llm_clients.base_client import (
     ChatHistory,
@@ -363,6 +365,34 @@ async def test_anthropic_model_stats(anthropicclient):
     assert stats.completion_tokens == 7
     assert stats.total_tokens == 19
     assert stats.response_data == "Hello"
+
+
+def test_prompt_tokens_are_the_whole_input_when_the_cache_is_used():
+    """Anthropic's ``input_tokens`` leaves out what the cache read or wrote."""
+    usage = SimpleNamespace(
+        input_tokens=40,
+        output_tokens=9,
+        cache_read_input_tokens=900,
+        cache_creation_input_tokens=60,
+    )
+
+    assert usage_counts(usage) == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 9,
+        "cached_prompt_tokens": 900,
+        "cache_write_prompt_tokens": 60,
+    }
+
+
+def test_usage_without_cache_counts_is_the_input_alone():
+    usage = SimpleNamespace(input_tokens=40, output_tokens=9)
+
+    assert usage_counts(usage) == {
+        "prompt_tokens": 40,
+        "completion_tokens": 9,
+        "cached_prompt_tokens": None,
+        "cache_write_prompt_tokens": None,
+    }
 
 
 def test_convert_messages_roles_and_system_join():

@@ -56,7 +56,7 @@ import {
   fillDays,
 } from '../../ui';
 import { JsonTreeComponent } from '../json-tree/json-tree';
-import { formatDuration, shortId } from '../../core/format';
+import { cacheHint, formatDuration, shortId } from '../../core/format';
 import { ChatLine, parsePayload, requestMessages, responseText } from './call-text';
 
 /** The query parameters that narrow the list, in the order their chips are shown. */
@@ -205,6 +205,7 @@ export class LlmCallStatsPage implements OnInit {
     return !!(f.search || f.from || f.to);
   });
 
+  readonly cacheHint = cacheHint;
   readonly formatDuration = formatDuration;
   readonly shortId = shortId;
 

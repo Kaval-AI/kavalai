@@ -183,6 +183,7 @@ export function makeModelCall(overrides: Partial<LLMCallStat> = {}): LLMCallStat
     completion_tokens: 189,
     total_tokens: 1050,
     cached_prompt_tokens: 0,
+    cache_write_prompt_tokens: 0,
     reasoning_tokens: 31,
     duration_seconds: 2.489,
     request_data: { messages: [{ role: 'user', content: 'Hello' }] },

@@ -168,8 +168,10 @@ class OpenAIClient(BaseLlmClient):
 def usage_counts(usage: Any) -> dict:
     """The token counts of a Responses API ``usage``, named as a model call stat.
 
-    Cached input is billed at a fraction of fresh input, and reasoning tokens
-    are output the caller never sees — both are subsets of the two main counts.
+    Cached input is billed at a fraction of fresh input, input written to the
+    cache at a premium on the models that charge for it, and reasoning tokens
+    are output the caller never sees — all three are subsets of the two main
+    counts.
     """
     input_details = getattr(usage, "input_tokens_details", None)
     output_details = getattr(usage, "output_tokens_details", None)
@@ -177,5 +179,6 @@ def usage_counts(usage: Any) -> dict:
         "prompt_tokens": usage.input_tokens,
         "completion_tokens": usage.output_tokens,
         "cached_prompt_tokens": getattr(input_details, "cached_tokens", None),
+        "cache_write_prompt_tokens": getattr(input_details, "cache_write_tokens", None),
         "reasoning_tokens": getattr(output_details, "reasoning_tokens", None),
     }
