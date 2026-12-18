@@ -620,6 +620,9 @@ class AsyncSessionShim:
     async def close(self) -> None:
         self._session.close()
 
+    def get_bind(self) -> Any:
+        return self._session.get_bind()
+
 
 # Global instance to manage cached engines
 db_manager = DatabaseManager()

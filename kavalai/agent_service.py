@@ -16,7 +16,7 @@ limitations under the License.
 
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, TypedDict
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel
 from sqlalchemy import (
@@ -33,6 +33,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 from kavalai.db import (
@@ -1194,32 +1195,35 @@ class AgentService:
     async def set_cached_answer(self, key: str, entry: CachedAnswer) -> None:
         """Store ``entry`` under ``key``, replacing the entry there.
 
-        The old row is deleted and the new one inserted in one transaction.
-        Two writers of one key can both find nothing to delete; the second
-        insert then violates the unique key and is tried once more, by which
-        time the first writer's row is there to replace.
+        One ``INSERT … ON CONFLICT (key) DO UPDATE``, which PostgreSQL and
+        SQLite each apply atomically: runs that store the same answer at once
+        all succeed, and the last to commit is the one kept. A delete followed
+        by an insert would let two writers both find nothing to delete, and
+        the later insert would fail on the unique key.
         """
-        try:
-            await self._replace_cached_answer(key, entry)
-        except IntegrityError:
-            await self._replace_cached_answer(key, entry)
-
-    async def _replace_cached_answer(self, key: str, entry: CachedAnswer) -> None:
+        values = {
+            "key": key,
+            "agent_name": entry.agent_name,
+            "scope": entry.scope,
+            "fingerprint": entry.fingerprint,
+            "input_data": to_plain(entry.input_data),
+            "output_data": to_plain(entry.output_data),
+            "source_run_id": entry.source_run_id,
+            "created_at": entry.created_at,
+            "expires_at": entry.expires_at,
+        }
         async with self.session_maker() as session:
+            dialect = session.get_bind().dialect.name
+            insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+            statement = insert(CachedAnswerRow).values(id=uuid4(), **values)
             await session.execute(
-                delete(CachedAnswerRow).where(CachedAnswerRow.key == key)
-            )
-            session.add(
-                CachedAnswerRow(
-                    key=key,
-                    agent_name=entry.agent_name,
-                    scope=entry.scope,
-                    fingerprint=entry.fingerprint,
-                    input_data=to_plain(entry.input_data),
-                    output_data=to_plain(entry.output_data),
-                    source_run_id=entry.source_run_id,
-                    created_at=entry.created_at,
-                    expires_at=entry.expires_at,
+                statement.on_conflict_do_update(
+                    index_elements=[CachedAnswerRow.key],
+                    set_={
+                        name: statement.excluded[name]
+                        for name in values
+                        if name != "key"
+                    },
                 )
             )
             await session.commit()

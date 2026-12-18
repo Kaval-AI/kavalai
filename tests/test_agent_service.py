@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -1432,3 +1433,46 @@ async def test_a_run_served_from_the_cache_is_marked(session_maker):
     assert updated.cached is True
     assert updated.cache_source_run_id == source
 
+
+def answer_entry(number):
+    from kavalai.answer_cache import CachedAnswer
+
+    now = datetime.now(timezone.utc)
+    return CachedAnswer(
+        output_data={"writer": number},
+        input_data={"user_message": "same question"},
+        agent_name="cache-race",
+        scope=None,
+        fingerprint="f" * 64,
+        source_run_id=uuid4(),
+        created_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+
+
+@pytest.mark.parametrize("writers", [2, 8])
+async def test_concurrent_writers_of_one_key_leave_one_entry(
+    agents_db_config, migrated_agents_db, writers
+):
+    """Runs that store the same answer at once each succeed, and one of the
+    answers stays. The pool is as wide as the writers, so their transactions
+    overlap rather than queue for one connection."""
+    wide = DatabaseManager().get_sessionmaker(
+        uri=agents_db_config["uri"],
+        schema=agents_db_config["schema"],
+        pool_size=writers,
+        max_overflow=0,
+    )
+    service = AgentService(wide)
+    try:
+        for _ in range(5):
+            key = uuid4().hex * 2
+            await asyncio.gather(
+                *(service.set_cached_answer(key, answer_entry(n)) for n in range(writers))
+            )
+            stored = await service.get_cached_answer(key)
+            assert stored.output_data["writer"] in range(writers)
+            assert len(await service.list_cached_answers("cache-race", limit=1000)) == 1
+            await service.delete_cached_answer(key)
+    finally:
+        await wide.kw["bind"].dispose()
