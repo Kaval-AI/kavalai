@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 import httpx
@@ -13,6 +14,7 @@ from kavalai.llm_clients.base_client import (
     OutputTruncatedError,
 )
 from kavalai.llm_clients.ollama_client import OllamaClient
+from tests.llm_clients.cache_cases import ask_twice_with_a_long_shared_prefix
 from tests.llm_clients.truncation_cases import (
     StatsCollector,
     streamed_text_over_the_cap_raises,
@@ -25,8 +27,12 @@ class SimpleResponse(BaseModel):
     answer: str
 
 
-def is_ollama_running():
-    host = os.getenv("OLLAMA_HOST", "localhost:11434")
+OLLAMA_IMAGE = "ollama/ollama:0.40.16"
+OLLAMA_MODEL = "llama3.2:1b"
+OLLAMA_HOME = Path.home() / ".cache" / "kavalai-tests" / "ollama"
+
+
+def is_ollama_running(host):
     url = f"http://{host}/api/tags" if "://" not in host else f"{host}/api/tags"
     try:
         response = httpx.get(url, timeout=2.0)
@@ -35,7 +41,9 @@ def is_ollama_running():
         return False
 
 
-requires_ollama = pytest.mark.integration
+def requires_ollama(test):
+    """A live test: it needs a model server, which a container provides."""
+    return pytest.mark.integration(pytest.mark.costly(test))
 
 USER_HISTORY = ChatHistory(messages=[ChatMessage(role="user", content="Say 'Hello'")])
 
@@ -239,46 +247,67 @@ def test_ollama_parameters():
     assert client.model == "llama3.2:1b"
 
 
-# Integration tests (require a reachable Ollama)
+# Integration tests: a real Ollama server, in a container unless one is named
+
+
+@pytest.fixture(scope="module")
+def ollama_host():
+    """The address of an Ollama server that has the test model.
+
+    The server ``OLLAMA_HOST`` names when one answers there, otherwise a
+    container of a pinned image. The container keeps its models in
+    ``~/.cache/kavalai-tests/ollama``, so the model is downloaded once and not
+    on every run.
+    """
+    configured = os.getenv("OLLAMA_HOST")
+    if configured and is_ollama_running(configured):
+        yield configured
+        return
+    from testcontainers.ollama import OllamaContainer
+
+    OLLAMA_HOME.mkdir(parents=True, exist_ok=True)
+    container = OllamaContainer(OLLAMA_IMAGE, ollama_home=OLLAMA_HOME)
+    try:
+        container.start()
+    except Exception as error:
+        pytest.skip(f"No Ollama server: Docker could not start one ({error})")
+    try:
+        if OLLAMA_MODEL not in {model["name"] for model in container.list_models()}:
+            container.pull_model(OLLAMA_MODEL)
+        yield container.get_endpoint()
+    finally:
+        container.stop()
 
 
 @pytest.fixture
-def model_name():
-    return "llama3.2:1b"
+def ollama_client(ollama_host):
+    return OllamaClient(model=OLLAMA_MODEL, host=ollama_host)
 
 
 @pytest.fixture
-def ollama_client(model_name):
-    # Probed here rather than at import, so collecting the file never touches
-    # the network.
-    if not is_ollama_running():
-        pytest.skip("OLLAMA_HOST not set or Ollama service not reachable")
-    return OllamaClient(model=model_name)
+def real_client(ollama_host):
+    def build(stats, **parameters):
+        return OllamaClient(
+            model=OLLAMA_MODEL,
+            llm_client_parameters=LlmClientParameters(
+                timeout_seconds=300.0, **parameters
+            ),
+            model_stats_receiver=stats,
+            host=ollama_host,
+        )
 
-
-@pytest.fixture
-def reachable_ollama():
-    if not is_ollama_running():
-        pytest.skip("OLLAMA_HOST not set or Ollama service not reachable")
-
-
-def real_client(stats, **parameters):
-    return OllamaClient(
-        model="llama3.2:1b",
-        llm_client_parameters=LlmClientParameters(timeout_seconds=60.0, **parameters),
-        model_stats_receiver=stats,
-    )
+    return build
 
 
 @requires_ollama
-async def test_ollama_structured_answer_within_a_generous_cap(reachable_ollama):
+async def test_ollama_structured_answer_within_a_generous_cap(real_client):
     stats = StatsCollector()
     client = real_client(stats, max_output_tokens=1024)
     await structured_answer_fits_the_cap(client, stats, cap=1024)
 
 
 @requires_ollama
-async def test_ollama_structured_answer_over_the_cap_raises(reachable_ollama):
+async def test_ollama_structured_answer_over_the_cap_raises(real_client):
     stats = StatsCollector()
     client = real_client(stats, max_output_tokens=40)
     error = await structured_answer_over_the_cap_raises(client, stats, cap=40)
@@ -286,7 +315,7 @@ async def test_ollama_structured_answer_over_the_cap_raises(reachable_ollama):
 
 
 @requires_ollama
-async def test_ollama_streamed_text_over_the_cap_raises(reachable_ollama):
+async def test_ollama_streamed_text_over_the_cap_raises(real_client):
     stats = StatsCollector()
     client = real_client(stats, max_output_tokens=40)
     await streamed_text_over_the_cap_raises(client, stats, cap=40)
@@ -343,3 +372,32 @@ async def test_system_only_history_is_sent_as_a_user_turn():
     assert client.client.call_kwargs["messages"] == [
         {"role": "user", "content": "Say 'Hello'"}
     ]
+
+
+@requires_ollama
+async def test_ollama_reuses_a_repeated_prompt_without_reporting_it(real_client):
+    """Ollama keeps a repeated prefix by itself but reports no cache read.
+
+    Each call records its whole input and no cached count, and
+    ``prompt_cache`` sends nothing. The prefix is kept below the model's
+    default context window, which Ollama would otherwise truncate.
+    """
+    stats = StatsCollector()
+    await ask_twice_with_a_long_shared_prefix(
+        real_client(stats, prompt_cache="short"), rules=80
+    )
+
+    first, second = stats.calls
+    assert first.prompt_tokens > 1000
+    assert abs(second.prompt_tokens - first.prompt_tokens) < 50
+    assert second.cached_prompt_tokens is None
+
+
+def test_prompt_cache_sends_nothing_to_ollama():
+    cached = make_client(
+        parameters=LlmClientParameters(prompt_cache="long", prompt_cache_key="k")
+    )
+
+    assert cached._call_kwargs(USER_HISTORY, None) == make_client()._call_kwargs(
+        USER_HISTORY, None
+    )

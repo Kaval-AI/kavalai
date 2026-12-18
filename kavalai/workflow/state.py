@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -39,6 +37,8 @@ class WorkflowState(BaseModel):
     token_usage: aggregate model token counts for the run.
     duration_seconds: wall-clock time of the run once it completed or failed,
     as recorded on the run row; ``None`` while it is in progress.
+    cached: whether the output was served from the answer cache instead of
+    being computed; the workflow was then not walked and no model was called.
     run_id / session_id / agent_id: persistence identifiers (string UUIDs).
     """
 
@@ -53,6 +53,7 @@ class WorkflowState(BaseModel):
     invocation_id: Optional[str] = None
     token_usage: Optional[dict] = None
     duration_seconds: Optional[float] = None
+    cached: bool = False
     run_id: Optional[str] = None
     session_id: Optional[str] = None
     agent_id: Optional[str] = None

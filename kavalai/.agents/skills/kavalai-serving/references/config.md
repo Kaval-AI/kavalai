@@ -66,6 +66,9 @@ Read by `python -m kavalai.server` and `python -m kavalai.migrate_db agents`.
 | `KAVALAI_AGENT_BASIC_AUTH_PASSWORD` | Basic-auth password |
 | `KAVALAI_AGENT_OTEL` | Export every run to OpenTelemetry over OTLP/HTTP (a trace per run, token and latency histograms). Default `false`. Needs `kavalai[otel]` |
 | `KAVALAI_AGENT_OTEL_CAPTURE_CONTENT` | Attach each model call's request and response to its span. Default `false` — spans carry no prompt or answer otherwise |
+| `KAVALAI_AGENT_ANSWER_CACHE` | Where cached answers are kept: a registered answer-cache name (`memory`) or a URI whose scheme is one. Unset → the agent database |
+| `KAVALAI_AGENT_CACHE_TTL_SECONDS` | Default lifetime of a cached answer. Unset → none, and `store_cache` without `cache_ttl` is refused |
+| `KAVALAI_AGENT_CACHE_CONTROLS` | Let requests set `use_cache` / `store_cache` / `cache_ttl` / `cache_scope` / `cache_global` / `cache_key`. Default `false` → such a request gets 403. Only behind authentication |
 | `KAVALAI_AGENT_FEEDBACK_ATTACHMENTS` | Accept image attachments (`data:` URLs of PNG, JPEG, WebP or GIF) on `POST /feedback`. Default `false` — a public chat would otherwise let anyone store images in the agent database |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS` | Read by the OpenTelemetry SDK, not Kaval.AI: where the exporters send and the headers they send. Per-signal forms (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_EXPORTER_OTLP_METRICS_HEADERS`) take precedence |
 | `OTEL_SERVICE_NAME` | Read by the OpenTelemetry SDK: the service name on every span and metric. The workflow's name when unset |

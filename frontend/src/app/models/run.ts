@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -22,6 +20,10 @@ export interface Run {
   context: any | null;
   tasks_count: number;
   duration_seconds: number | null;
+  /** The output was served from the answer cache; the workflow did not run. */
+  cached: boolean;
+  /** The run that computed a served output, when it was recorded. */
+  cache_source_run_id: string | null;
   created_at: string;
   updated_at: string;
 }

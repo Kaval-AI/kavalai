@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -70,6 +68,7 @@ from kavalai.llm_clients.registry import (
     register_embedding_provider,
     register_llm_provider,
     register_rag_service,
+    register_answer_cache,
     registered_embedding_providers,
     registered_llm_providers,
     registered_rag_services,
@@ -187,6 +186,12 @@ from kavalai.rag import (
     SqliteRagService,
 )
 from kavalai.normalizer import Normalizer, set_default_normalizer
+from kavalai.answer_cache import (
+    GLOBAL_SCOPE,
+    BaseAnswerCache,
+    CachedAnswer,
+    MemoryAnswerCache,
+)
 from kavalai.db import EngineOptionsConflictError, db_manager
 
 __all__ = [
@@ -249,10 +254,16 @@ __all__ = [
     "BaseEmbeddingClient",
     "make_embedding_client",
     "BrowserEmbeddingClient",
+    # Answer cache
+    "GLOBAL_SCOPE",
+    "BaseAnswerCache",
+    "CachedAnswer",
+    "MemoryAnswerCache",
     # Backend registration
     "register_llm_provider",
     "register_embedding_provider",
     "register_rag_service",
+    "register_answer_cache",
     "registered_llm_providers",
     "registered_embedding_providers",
     "registered_rag_services",

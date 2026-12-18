@@ -17,6 +17,7 @@ from kavalai.llm_clients.base_client import (
     ModelStatsReceiver,
     OutputTruncatedError,
 )
+from tests.llm_clients.cache_cases import ask_twice_with_a_long_shared_prefix
 from tests.llm_clients.truncation_cases import (
     StatsCollector,
     streamed_text_over_the_cap_raises,
@@ -459,3 +460,17 @@ async def test_gemini_streamed_text_over_the_cap_raises():
     stats = StatsCollector()
     client = real_client(stats, reasoning_effort="minimal", max_output_tokens=40)
     await streamed_text_over_the_cap_raises(client, stats, cap=40)
+
+
+@pytest.mark.integration
+@pytest.mark.costly
+@gemini_key
+async def test_gemini_reads_a_repeated_prompt_from_the_cache():
+    """Gemini caches implicitly: the second call reads the shared prefix."""
+    stats = StatsCollector()
+    client = real_client(stats, reasoning_effort="low")
+    await ask_twice_with_a_long_shared_prefix(client)
+
+    _, second = stats.calls
+    assert second.cached_prompt_tokens > 1000
+    assert second.prompt_tokens > second.cached_prompt_tokens

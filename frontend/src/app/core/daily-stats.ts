@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -20,6 +18,8 @@ import { ChartBar, ChartSeries } from '../ui';
 export interface StatsDay {
   date: string;
   count: number;
+  /** Of a day's runs, how many were served from the answer cache. */
+  cached?: number;
   /** The day's total, not an average. */
   duration_seconds?: number | null;
   prompt_tokens?: number | null;

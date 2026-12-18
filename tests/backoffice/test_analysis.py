@@ -416,6 +416,9 @@ async def test_a_session_active_since_is_analysed_again(backoffice_db, agents):
 async def test_the_budget_and_daily_limit_bound_a_pass(backoffice_db, agents):
     project = await _project(backoffice_db, agents["path"])
     judge = Judge(verdict(), verdict())
+    # A day ahead of the clock, so an assessment stamped with the clock rather
+    # than the pass's time would fall on another day and escape the limit.
+    tomorrow = LATER + timedelta(days=1)
     async with agents["maker"]() as project_db:
         one = await analysis.run_pass(
             backoffice_db,
@@ -424,7 +427,7 @@ async def test_the_budget_and_daily_limit_bound_a_pass(backoffice_db, agents):
             settings(exclude_external_id_prefix=None, max_sessions_per_pass=1),
             box=None,
             client_factory=judge,
-            now=LATER,
+            now=tomorrow,
         )
         capped = await analysis.run_pass(
             backoffice_db,
@@ -433,7 +436,7 @@ async def test_the_budget_and_daily_limit_bound_a_pass(backoffice_db, agents):
             settings(exclude_external_id_prefix=None, daily_session_limit=1),
             box=None,
             client_factory=judge,
-            now=LATER,
+            now=tomorrow,
         )
     assert (one, capped) == (1, 0)
 

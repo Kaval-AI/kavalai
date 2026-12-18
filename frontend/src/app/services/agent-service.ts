@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -124,6 +122,9 @@ export class AgentService {
     }
     if (filters.analysed !== undefined) {
       url += `&analysed=${filters.analysed}`;
+    }
+    if (filters.cached !== undefined) {
+      url += `&cached=${filters.cached}`;
     }
     return this.http.get<any>(url);
   }

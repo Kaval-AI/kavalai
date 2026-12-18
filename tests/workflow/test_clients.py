@@ -29,8 +29,9 @@ def test_a_provider_name_for_the_cap_points_at_max_output_tokens(key):
 
     assert str(caught.value).startswith(
         f"Unknown llm_kwargs key '{key}' (did you mean 'max_output_tokens'?). "
-        "Valid keys: max_output_tokens, reasoning_effort, service_tier, "
-        "stream_timeout_seconds, temperature, timeout_seconds, top_p."
+        "Valid keys: max_output_tokens, prompt_cache, prompt_cache_key, "
+        "reasoning_effort, service_tier, stream_timeout_seconds, temperature, "
+        "timeout_seconds, top_p."
     )
 
 
@@ -97,3 +98,21 @@ def test_make_client_requires_provider():
 def test_make_client_unsupported_provider():
     with pytest.raises(ValueError, match="Unsupported LLM provider"):
         clients.make_client("mistral/mistral-large")
+
+
+def test_prompt_cache_takes_a_closed_set_of_values():
+    assert clients.build_parameters({"prompt_cache": "long"}).prompt_cache == "long"
+    with pytest.raises(ValueError, match="'none', 'short' or 'long'"):
+        clients.build_parameters({"prompt_cache": "forever"})
+
+
+def test_a_node_cache_key_is_the_two_names_when_they_fit():
+    assert clients.node_cache_key("Warehouse desk", "reply") == "Warehouse desk:reply"
+
+
+def test_a_node_cache_key_too_long_for_a_provider_is_a_digest():
+    key = clients.node_cache_key("w" * 60, "reply")
+
+    assert len(key) == clients.MAX_CACHE_KEY_LENGTH
+    assert key == clients.node_cache_key("w" * 60, "reply")
+    assert key != clients.node_cache_key("w" * 60, "other")

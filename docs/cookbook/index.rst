@@ -1027,8 +1027,9 @@ The logger writes behind the run; ``flush()`` waits for the queue to drain,
 which a long-running server does in its shutdown hook instead.
 
 Multiply by your provider's published prices to turn tokens into money — and
-subtract ``cached_prompt_tokens`` from ``prompt_tokens`` first, because cached
-input is billed at a fraction of the rest. :doc:`../guides/observability`
+subtract ``cached_prompt_tokens`` and ``cache_write_prompt_tokens`` from
+``prompt_tokens`` first, because input read from the provider's cache is
+billed at a fraction of the rest and input written to it at a premium. :doc:`../guides/observability`
 explains why the runtime records usage rather than cost, and gives the query
 that adds up a run or a conversation in
 :ref:`observability-cost-per-run`.

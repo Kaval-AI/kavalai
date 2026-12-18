@@ -498,11 +498,14 @@ class Agent:
         """Build an agent.
 
         Every step sends one conversation to the model: a system message
-        rendered from ``prompt_template`` (the task, the context variables and
-        the tool descriptions), then the chat ``history`` handed to
+        rendered from ``prompt_template`` (the tool descriptions, then the
+        task and the context variables), then the chat ``history`` handed to
         :meth:`prompt_stream`, then a user message rendered from
         ``step_template`` (the request this invocation answers, the steps
-        executed so far and the instruction to produce the next one). Both
+        executed so far and the instruction to produce the next one). The
+        default templates put what stays the same first — the tools before the
+        task, the executed steps before the step counter — because a
+        provider's prompt cache reuses only an unchanged prefix. Both
         templates receive the same variables: ``prompt``, ``data``,
         ``tool_descriptions``, ``steps``, ``current_step``, ``max_steps``,
         ``last_step`` (whether this is the final step, on which tool calls are

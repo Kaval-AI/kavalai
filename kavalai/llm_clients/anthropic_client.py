@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -38,6 +36,13 @@ from kavalai.llm_clients.streamer import Streamer
 # pre-allocated) and responses stream, so a generous default is safe.
 DEFAULT_MAX_TOKENS = 64000
 
+# `prompt_cache` as the `cache_control` of a block: five minutes unless a
+# `ttl` says one hour.
+CACHE_CONTROL = {
+    "short": {"type": "ephemeral"},
+    "long": {"type": "ephemeral", "ttl": "1h"},
+}
+
 
 class AnthropicClient(BaseLlmClient):
     """
@@ -74,20 +79,10 @@ class AnthropicClient(BaseLlmClient):
             api_key=self.api_key, base_url=self.base_url, timeout=self.timeout_seconds
         )
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Anthropic API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> Dict[str, Any]:
+        """The Messages API request for one call."""
         system_prompt, messages = convert_messages(
             [msg.model_dump() for msg in ensure_user_turn(chat_history.messages)]
         )
@@ -131,9 +126,27 @@ class AnthropicClient(BaseLlmClient):
 
         if output_config:
             call_kwargs["output_config"] = output_config
+        if params.prompt_cache in CACHE_CONTROL:
+            mark_cache_points(call_kwargs, CACHE_CONTROL[params.prompt_cache])
+        return call_kwargs
 
-        prompt_tokens = 0
-        completion_tokens = 0
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Anthropic API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
+
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
         full_response = ""
 
         async with self.client.messages.stream(**call_kwargs) as stream:
@@ -147,16 +160,8 @@ class AnthropicClient(BaseLlmClient):
             raise LlmClientException(
                 f"Anthropic model '{self.model}' refused to generate a response."
             )
-        cached_prompt_tokens = None
         if final_message.usage:
-            usage = final_message.usage
-            prompt_tokens = usage.input_tokens
-            completion_tokens = usage.output_tokens
-            # Cache reads are billed at a fraction of fresh input; cache writes
-            # cost a premium. Both are input tokens, so record them together.
-            cached_prompt_tokens = (
-                getattr(usage, "cache_read_input_tokens", 0) or 0
-            ) + (getattr(usage, "cache_creation_input_tokens", 0) or 0) or None
+            usage = usage_counts(final_message.usage)
 
         if final_message.stop_reason == "max_tokens":
             raise self._output_truncated(
@@ -164,9 +169,7 @@ class AnthropicClient(BaseLlmClient):
                 full_response,
                 max_output_tokens=call_kwargs["max_tokens"],
                 request_data=call_kwargs,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached_prompt_tokens=cached_prompt_tokens,
+                **usage,
             )
         if final_message.stop_reason == "model_context_window_exceeded":
             raise LlmClientException(
@@ -179,10 +182,53 @@ class AnthropicClient(BaseLlmClient):
             request_data=call_kwargs,
             response_data=full_response,
             started=start_time,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            cached_prompt_tokens=cached_prompt_tokens,
+            **usage,
         )
+
+
+def mark_cache_points(
+    call_kwargs: Dict[str, Any], cache_control: Dict[str, str]
+) -> None:
+    """Ask for the reusable parts of a request to be cached, in place.
+
+    Anthropic caches the request up to each block that carries
+    ``cache_control``, and reads an entry back only when a later request
+    begins with exactly those blocks. Two points of a request recur: the end
+    of the system prompt, which every step of an agent repeats, and the end of
+    the message before the last, which is the conversation so far. The last
+    message is left unmarked: it is the new turn — or an agent's step message
+    — which no later request repeats, so caching it would be a write that is
+    never read. A request of one message has no reusable prefix and is sent
+    as it is.
+    """
+
+    def cached_text(text: str) -> List[Dict[str, Any]]:
+        return [{"type": "text", "text": text, "cache_control": cache_control}]
+
+    if "system" in call_kwargs:
+        call_kwargs["system"] = cached_text(call_kwargs["system"])
+    earlier_messages = call_kwargs["messages"][:-1]
+    if earlier_messages:
+        conversation_so_far = earlier_messages[-1]
+        conversation_so_far["content"] = cached_text(conversation_so_far["content"])
+
+
+def usage_counts(usage: Any) -> dict[str, Any]:
+    """The token counts of a Messages API ``usage``, named as a model call stat.
+
+    Anthropic reports the input in three disjoint parts: ``input_tokens`` is
+    only what was neither read from the prompt cache nor written to it. The
+    recorded ``prompt_tokens`` is the sum of the three, so that it means the
+    whole input, as it does for every other provider.
+    """
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    cache_write = getattr(usage, "cache_creation_input_tokens", None)
+    return {
+        "prompt_tokens": usage.input_tokens + (cache_read or 0) + (cache_write or 0),
+        "completion_tokens": usage.output_tokens,
+        "cached_prompt_tokens": cache_read,
+        "cache_write_prompt_tokens": cache_write,
+    }
 
 
 def convert_messages(

@@ -230,9 +230,9 @@ Proxy
 """""
 
 ``use_proxy=True`` routes the request through the Tor proxy configured by
-``KAVALAI_TOR_PROXY_HOST`` / ``KAVALAI_TOR_PROXY_PORT``; ``docker-compose.yml``
-provides a ``torproxy`` service. The proxy is allowed whatever its own
-address. Because the proxy resolves the target name, the connection cannot be
+``KAVALAI_TOR_PROXY_HOST`` / ``KAVALAI_TOR_PROXY_PORT``, for instance a
+container of the ``dperson/torproxy`` image (Tor and Privoxy). The proxy is
+allowed whatever its own address. Because the proxy resolves the target name, the connection cannot be
 pinned, and only the pre-check :func:`kavalai.net.ensure_public_url` applies:
 the name is resolved locally once, the proxy may receive a different answer,
 and the local resolver sees the name as well as Tor.

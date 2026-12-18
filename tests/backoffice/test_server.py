@@ -1536,6 +1536,18 @@ async def test_feedback_is_read_from_the_project_database(
             f"/agents/sessions/{project.id}", params=[("feedback", "sideways")]
         )
         assert refused.status_code == 422
+        from_cache = (
+            await client.get(
+                f"/agents/sessions/{project.id}", params=[("cached", "true")]
+            )
+        ).json()
+        assert from_cache["sessions"] == []
+        computed = (
+            await client.get(
+                f"/agents/sessions/{project.id}", params=[("cached", "false")]
+            )
+        ).json()
+        assert {s["cached_runs_count"] for s in computed["sessions"]} == {0}
 
         details = (
             await client.get(f"/agents/sessions/{project.id}/{rated.id}/details")

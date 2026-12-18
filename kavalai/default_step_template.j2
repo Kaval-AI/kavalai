@@ -4,10 +4,6 @@ The conversation above has been answered. This is what to answer now:
 {{ request }}
 
 {% endif %}
-[PLANNING DATA]
-current_step={{ current_step }}
-max_steps={{ max_steps }}
-
 [STEPS EXECUTED SO FAR]
 {% if steps %}
 {% for step in steps %}
@@ -29,6 +25,10 @@ Step {{ step.index }}:
 {% else %}
 (none yet)
 {% endif %}
+
+[PLANNING DATA]
+current_step={{ current_step }}
+max_steps={{ max_steps }}
 
 {% if last_step %}
 This is the last step: tool calls will not be run. Set `output` to the final result now, from what the steps

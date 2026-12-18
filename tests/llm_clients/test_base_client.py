@@ -454,6 +454,7 @@ async def test_a_truncated_call_is_recorded_with_its_tokens():
         prompt_tokens=5,
         completion_tokens=8,
         cached_prompt_tokens=2,
+        cache_write_prompt_tokens=1,
         reasoning_tokens=3,
     )
 
@@ -470,6 +471,7 @@ async def test_a_truncated_call_is_recorded_with_its_tokens():
         13,
     )
     assert (stat.cached_prompt_tokens, stat.reasoning_tokens) == (2, 3)
+    assert stat.cache_write_prompt_tokens == 1
     assert stat.response_data.startswith("The output of 'fake/m' was cut off")
     assert stat.response_data.endswith('\n\n{"answer": "Par')
 

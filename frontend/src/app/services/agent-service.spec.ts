@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -143,6 +141,9 @@ describe('AgentService', () => {
     req.flush({ sessions: [], total_count: 0 });
     service.getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, { analysed: false }).subscribe();
     httpMock.expectOne('/api/agents/sessions/proj123?limit=50&offset=0&analysed=false').flush({ sessions: [], total_count: 0 });
+
+    service.getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, { cached: true }).subscribe();
+    httpMock.expectOne('/api/agents/sessions/proj123?limit=50&offset=0&cached=true').flush({ sessions: [], total_count: 0 });
   });
 
   it('should render a workflow to SVG text', () => {

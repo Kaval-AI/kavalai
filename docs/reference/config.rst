@@ -78,6 +78,11 @@ Read by ``python -m kavalai.server`` and, for the judge, by ``kavalai-eval``.
        ``default_llm_parameters`` and to the eval judge. A graph's or node's
        ``llm_kwargs`` override them: node > graph > these > provider defaults.
        An unset value leaves the provider's own default in force.
+   * - ``KAVALAI_LLM_PROMPT_CACHE``
+     - Prompt caching at the model provider for every model call: ``short``,
+       ``long`` or ``none``, with the precedence of the variables above.
+       Unset, each provider behaves as it does by itself, under which
+       Anthropic caches nothing. See :doc:`../guides/caching`.
    * - ``KAVALAI_LLM_MAX_OUTPUT_TOKENS``
      - Most tokens a model call may generate, reasoning tokens included. A
        call that reaches it raises
@@ -185,6 +190,21 @@ Agent server
      - Accept image attachments on ``POST /feedback``. Default ``false``:
        anyone who reaches the chat could otherwise store images in the agent
        database. See :doc:`../guides/feedback`.
+   * - ``KAVALAI_AGENT_ANSWER_CACHE``
+     - Where cached answers are kept: a registered answer-cache name
+       (``memory``), or a URI whose scheme is one, which the store receives
+       as ``uri=``. Unset, they are kept in the agent database. See
+       :doc:`../guides/caching`.
+   * - ``KAVALAI_AGENT_CACHE_TTL_SECONDS``
+     - Seconds a cached answer lives when the request that stores it names
+       no ``cache_ttl``, passed to the engine as ``cache_ttl``. Unset, there
+       is no default lifetime and storing without one is refused.
+   * - ``KAVALAI_AGENT_CACHE_CONTROLS``
+     - Let requests set the answer-cache fields (``use_cache``,
+       ``store_cache``, ``cache_ttl``, ``cache_scope``, ``cache_global``,
+       ``cache_key``). Default ``false``, and such a request is answered 403:
+       a client that can store an answer decides what later requests of its
+       scope are served. Turn it on only behind authentication.
    * - ``OTEL_EXPORTER_OTLP_ENDPOINT``, ``OTEL_EXPORTER_OTLP_HEADERS``
      - Read by the OpenTelemetry SDK, not by Kaval.AI: where the exporters
        send, and the headers they send. The per-signal forms

@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -205,7 +203,11 @@ class LLMNode(BaseNode):
 
     ``history_limit``
         The most recent messages of the session sent with the prompt, the
-        current user message included. ``0`` sends none.
+        current user message included. ``0`` sends none. A longer session is
+        cut a step at a time — a fifth of the limit — and not one message per
+        turn, so that the history keeps its first message across turns and a
+        provider's prompt cache can reuse it; between four fifths of the
+        limit and all of it is sent.
     ``history_max_chars``
         A ceiling on the characters of those messages. Whole messages are
         dropped from the oldest end until the rest fits; a message is never
@@ -520,8 +522,9 @@ class WorkflowStreamEvent(BaseModel):
     - ``workflow_started`` / ``workflow_completed`` / ``workflow_failed``:
       run lifecycle; ``name`` is the workflow name. ``workflow_started``
       carries ``session_id``/``run_id``; ``workflow_completed`` carries
-      ``output_data`` and ``token_usage``; ``workflow_failed`` carries the
-      error message in ``value``.
+      ``output_data``, ``token_usage`` and ``cached`` — whether the output
+      was served from the answer cache, in which case no node events precede
+      it; ``workflow_failed`` carries the error message in ``value``.
     - ``node_started`` / ``node_completed``: node lifecycle; ``name`` is the
       node name. A ``rag_query`` node's ``node_completed`` carries its hits in
       ``output_data`` (``{"hits": [...]}``, without the text).
@@ -559,6 +562,7 @@ class WorkflowStreamEvent(BaseModel):
     run_id: Optional[str] = None
     output_data: Optional[dict] = None
     token_usage: Optional[dict] = None
+    cached: Optional[bool] = None
 
 
 def _validate_model_name(label: str, model: str) -> None:

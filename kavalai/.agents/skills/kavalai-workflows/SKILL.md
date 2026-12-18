@@ -124,6 +124,17 @@ rather than rendering empty, so a typo fails loudly instead of silently
 weakening the prompt. Do not write `{% if %}`, filters, or `{{ x | default }}`
 — they are not supported.
 
+**Put the text that never changes first and every `{{ … }}` after it.** A
+provider's prompt cache reuses only what two calls share from their first
+character; a customer name or a date on line two leaves nothing after it to
+reuse. `llm_kwargs: {prompt_cache: short}` (or `long`; `none` declines a
+default) asks for caching — required on Anthropic, which caches nothing
+unasked.
+
+That is the *provider's* cache of a prompt. Reusing a whole run's **answer**
+is separate and is not a workflow key: it is `use_cache` / `store_cache` on
+`engine.run(...)` — see `kavalai-serving`. Do not add either to YAML.
+
 Rendering is **one pass**: an inserted value is never rendered again. Per-run
 values for *declared* templates come from Python —
 `engine.run(data, templates={"house_style": owner_text})` — need no escaping,

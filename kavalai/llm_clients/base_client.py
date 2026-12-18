@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -26,6 +24,9 @@ from kavalai.llm_clients.streamer import Streamer
 from kavalai.llm_clients.with_retry import with_retry
 
 
+PromptCache = Literal["none", "short", "long"]
+
+
 class LlmClientParameters(BaseModel):
     """Optional per-call LLM parameters.
 
@@ -39,12 +40,30 @@ class LlmClientParameters(BaseModel):
     ``max_completion_tokens`` for Scaleway, ``num_predict`` for Ollama). On reasoning models the cap includes the reasoning tokens. A call
     that reaches the cap raises :class:`OutputTruncatedError` rather than
     returning the partial answer.
+
+    ``prompt_cache`` asks the provider to keep the processed prompt for reuse
+    by later calls that begin with the same text, and for how long: ``short``
+    (5 minutes on Anthropic, 30 minutes on OpenAI) or ``long`` (1 hour, 12
+    hours). Each client sends it as its provider's own parameter, and a client
+    whose provider caches without being asked sends nothing. ``none`` sends no
+    cache parameter either, which lets a node decline a default; it does not
+    stop a provider that caches by itself. Unset, the provider's own behaviour
+    applies, under which Anthropic does not cache. A longer lifetime costs
+    more to write, so ``long`` pays only where calls with the same prefix are
+    further apart than the short lifetime.
+
+    ``prompt_cache_key`` is a routing hint for providers that take one
+    (OpenAI): calls that share a key and a prefix are sent to the same cache.
+    The workflow engine fills it with the agent and node name when
+    ``prompt_cache`` asks for caching.
     """
 
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     reasoning_effort: Optional[str] = None
     service_tier: Optional[str] = None
+    prompt_cache: Optional[PromptCache] = None
+    prompt_cache_key: Optional[str] = None
     max_output_tokens: Optional[int] = Field(default=None, gt=0)
     timeout_seconds: Optional[float] = 30.0
     # Inter-chunk inactivity timeout for streaming consumers. When unset,
@@ -93,6 +112,17 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class ModelCallStat(BaseModel):
+    """What one model call cost and returned.
+
+    ``prompt_tokens`` is the whole input of the call on every provider, and
+    ``completion_tokens`` the whole output. The remaining counts are subsets,
+    present when the provider reports them: ``cached_prompt_tokens`` is the
+    input read from the provider's prompt cache, ``cache_write_prompt_tokens``
+    the input written to it, and ``reasoning_tokens`` the output spent on
+    reasoning. A provider bills each subset at a rate of its own, which is why
+    they are kept apart.
+    """
+
     call_type: Literal["llm", "embedding"]
     model: Optional[str] = None
     request_data: Optional[str] = None
@@ -101,8 +131,8 @@ class ModelCallStat(BaseModel):
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
-    # Subsets of the two counts above, when the provider reports them.
     cached_prompt_tokens: Optional[int] = None
+    cache_write_prompt_tokens: Optional[int] = None
     reasoning_tokens: Optional[int] = None
     batch_size: Optional[int] = None
     duration_seconds: Optional[float] = None
@@ -180,6 +210,7 @@ class OutputTruncatedError(LlmClientException):
         prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
+        cache_write_prompt_tokens: Optional[int] = None,
         reasoning_tokens: Optional[int] = None,
     ) -> None:
         self.model = model
@@ -190,6 +221,7 @@ class OutputTruncatedError(LlmClientException):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.cached_prompt_tokens = cached_prompt_tokens
+        self.cache_write_prompt_tokens = cache_write_prompt_tokens
         self.reasoning_tokens = reasoning_tokens
         super().__init__(self._describe())
 
@@ -223,6 +255,7 @@ def _truncated_call_fields(error: OutputTruncatedError) -> dict:
         "prompt_tokens": error.prompt_tokens,
         "completion_tokens": error.completion_tokens,
         "cached_prompt_tokens": error.cached_prompt_tokens,
+        "cache_write_prompt_tokens": error.cache_write_prompt_tokens,
         "reasoning_tokens": error.reasoning_tokens,
     }
     if error.prompt_tokens is not None and error.completion_tokens is not None:
@@ -478,6 +511,7 @@ class BaseLlmClient:
         completion_tokens: int,
         total_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
+        cache_write_prompt_tokens: Optional[int] = None,
         reasoning_tokens: Optional[int] = None,
     ) -> None:
         """Record a successful completion.
@@ -501,6 +535,7 @@ class BaseLlmClient:
                     else total_tokens
                 ),
                 cached_prompt_tokens=cached_prompt_tokens,
+                cache_write_prompt_tokens=cache_write_prompt_tokens,
                 reasoning_tokens=reasoning_tokens,
                 response_code=200,
             )

@@ -72,7 +72,7 @@
           <ui-stat label="Calls" [hint]="s.totals.errors ? s.totals.errors + ' failed' : ''">{{
             s.totals.calls | number
           }}</ui-stat>
-          <ui-stat label="Input tokens" [hint]="s.totals.cached_prompt_tokens ? (s.totals.cached_prompt_tokens | number) + ' cached' : ''">{{
+          <ui-stat label="Input tokens" [hint]="cacheHint(s.totals.cached_prompt_tokens, s.totals.cache_write_prompt_tokens)">{{
             s.totals.prompt_tokens | number
           }}</ui-stat>
           <ui-stat label="Output tokens" [hint]="s.totals.reasoning_tokens ? (s.totals.reasoning_tokens | number) + ' reasoning' : ''">{{
@@ -227,7 +227,7 @@
 
           <ui-stats inset data-testid="call-figures">
             <ui-stat label="Duration">{{ formatDuration(view.call.duration_seconds) }}</ui-stat>
-            <ui-stat label="Tokens in" [hint]="view.call.cached_prompt_tokens ? (view.call.cached_prompt_tokens | number) + ' cached' : ''">{{
+            <ui-stat label="Tokens in" [hint]="cacheHint(view.call.cached_prompt_tokens, view.call.cache_write_prompt_tokens)">{{
               (view.call.prompt_tokens | number) ?? '—'
             }}</ui-stat>
             <ui-stat label="Tokens out" [hint]="view.call.reasoning_tokens ? (view.call.reasoning_tokens | number) + ' reasoning' : ''">{{

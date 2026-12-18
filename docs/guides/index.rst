@@ -17,6 +17,7 @@ Readers new to building with language models should begin with
    tools
    agents
    observability
+   caching
    feedback
    evaluation
    data_model

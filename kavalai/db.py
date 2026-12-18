@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -19,6 +17,7 @@ from typing import Any, Callable, Optional, Union
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     Index,
     JSON,
     MetaData,
@@ -29,11 +28,13 @@ from sqlalchemy import (
     LargeBinary,
     Numeric,
     SmallInteger,
+    String,
     TypeDecorator,
     UniqueConstraint,
     Uuid,
     create_engine,
     event,
+    false,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID, JSONB
 from sqlalchemy.engine import Engine, make_url
@@ -208,7 +209,7 @@ def build_db_uri(
 # created with a different version are dropped and recreated on init.
 # 2: rag_index left the shared metadata (RAG backends self-provision).
 # 5: model_call_stats.session_id / run_id and the composite indexes.
-SQLITE_SCHEMA_VERSION = 7
+SQLITE_SCHEMA_VERSION = 9
 
 
 def _drop_all_sqlite_tables(connection) -> None:
@@ -617,6 +618,9 @@ class AsyncSessionShim:
     async def close(self) -> None:
         self._session.close()
 
+    def get_bind(self) -> Any:
+        return self._session.get_bind()
+
 
 # Global instance to manage cached engines
 db_manager = DatabaseManager()
@@ -675,9 +679,14 @@ class ModelCallStat(Base):
     tokens — so any figure here would come from a price table the library would
     have to keep current, and cached input tokens are priced differently enough
     that a total derived from ``prompt_tokens`` alone would be wrong by a
-    multiple. ``cached_prompt_tokens`` and ``reasoning_tokens`` are stored
-    instead, which is what makes cost computable downstream (e.g. with
-    ``genai-prices``) from a row like this one.
+    multiple. ``cached_prompt_tokens``, ``cache_write_prompt_tokens`` and
+    ``reasoning_tokens`` are stored instead, which is what makes cost
+    computable downstream (e.g. with ``genai-prices``) from a row like this
+    one. The first two are subsets of ``prompt_tokens`` — the input read from
+    the provider's prompt cache, billed at a fraction of fresh input, and the
+    input written to it, billed at a premium — and the third is the part of
+    ``completion_tokens`` the user never sees. Each is ``NULL`` when the
+    provider does not report it.
 
     ``agent_id``, ``session_id`` and ``run_id`` attribute the call to the run
     that made it, so cost per run and per conversation is a query. None of
@@ -705,10 +714,8 @@ class ModelCallStat(Base):
     total_tokens: Mapped[int | None] = mapped_column(Integer)
     batch_size: Mapped[int | None] = mapped_column(Integer)
     duration_seconds: Mapped[float | None] = mapped_column(Numeric(10, 6))
-    # Subsets of prompt_tokens / completion_tokens respectively, when the
-    # provider reports them: cached input is billed at a fraction of fresh
-    # input, and reasoning tokens are output tokens the user never sees.
     cached_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    cache_write_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -784,6 +791,12 @@ class Run(Base):
     the run is in progress, for a run whose process died before it could
     record anything, and for every run written before this column existed.
     ``updated_at - created_at`` approximates it for those.
+
+    ``cached`` marks a run whose output was served from the answer cache
+    instead of being computed: the workflow was not walked and no model was
+    called. ``cache_source_run_id`` is then the run that produced the served
+    answer, when that run was recorded. It carries no foreign key, because a
+    cached answer may outlive the run it came from.
     """
 
     __tablename__ = "runs"
@@ -796,6 +809,10 @@ class Run(Base):
     output_data: Mapped[dict | None] = mapped_column(json_column())
     context: Mapped[dict | None] = mapped_column(json_column())
     duration_seconds: Mapped[float | None] = mapped_column(Numeric)
+    cached: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
+    cache_source_run_id: Mapped[UUID | None] = mapped_column(uuid_column(), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -810,6 +827,44 @@ class Run(Base):
         back_populates="run", cascade="all, delete-orphan", passive_deletes=True
     )
     chat_messages: Mapped[list["ChatMessage"]] = relationship(back_populates="run")
+
+
+class CachedAnswerRow(Base):
+    """One entry of the answer cache kept in the agent database.
+
+    Written and read through
+    :class:`~kavalai.answer_cache.DatabaseAnswerCache`; see
+    :class:`~kavalai.answer_cache.CachedAnswer` for the meaning of each field.
+    ``key`` is the digest the engine derives and is unique, so storing an
+    answer again replaces its row. ``scope`` is ``NULL`` for the global scope.
+
+    The row refers to nothing by foreign key. ``agent_name`` and
+    ``source_run_id`` are plain values: an entry's lifetime is its
+    ``expires_at``, not that of the conversation it was computed in, so a
+    purge of sessions leaves the table alone.
+    """
+
+    __tablename__ = "cached_answers"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_cached_answers_key"),
+        Index("ix_cached_answers_agent_name_scope", "agent_name", "scope"),
+        Index("ix_cached_answers_expires_at", "expires_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(uuid_column(), primary_key=True, default=uuid4)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    scope: Mapped[str | None] = mapped_column(TEXT)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_data: Mapped[dict | None] = mapped_column(json_column())
+    output_data: Mapped[dict] = mapped_column(json_column(), nullable=False)
+    source_run_id: Mapped[UUID | None] = mapped_column(uuid_column())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
 
 
 class Task(Base):

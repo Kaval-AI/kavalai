@@ -150,6 +150,21 @@
             }
           </fieldset>
         </div>
+        <fieldset class="filter-group" data-testid="cache-filters">
+          <legend>Answer cache</legend>
+          @for (option of cachedOptions; track option.testid) {
+            <label class="check">
+              <input
+                type="radio"
+                name="cached"
+                [checked]="cached() === option.value"
+                (change)="setCached(option.value)"
+                [attr.data-testid]="option.testid"
+              />
+              {{ option.label }}
+            </label>
+          }
+        </fieldset>
       </div>
       <div class="filter-panel-actions">
         <span class="form-hint">Any checked condition of a list matches; every list must match.</span>
@@ -263,7 +278,18 @@
                 <td class="message-cell" [title]="s.last_message || ''" data-testid="last-message">
                   {{ s.last_message || '—' }}
                 </td>
-                <td class="num">{{ s.runs_count | number }}</td>
+                <td class="num">
+                  {{ s.runs_count | number }}
+                  @if (s.cached_runs_count > 0) {
+                    <span
+                      class="text-muted"
+                      data-testid="cached-runs"
+                      [title]="s.cached_runs_count + ' served from the answer cache'"
+                    >
+                      <i class="fa-solid fa-bolt" aria-hidden="true"></i> {{ s.cached_runs_count | number }}
+                    </span>
+                  }
+                </td>
                 <td class="num">{{ s.messages_count | number }}</td>
                 <td class="num">
                   @if (s.errors_count > 0) {

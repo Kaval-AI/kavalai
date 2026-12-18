@@ -1,7 +1,5 @@
 """Fake LLM and embedding clients for testing without a provider.
 
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -25,6 +23,8 @@ validation, and replace only the model. This module provides that replacement:
 - :func:`fake_providers` registers both under a provider name for the duration
   of a ``with`` block, so ``llm_model: fake/anything`` in a workflow and
   ``model="fake/tiny"`` for a RAG service resolve to them.
+- :func:`check_answer_cache` runs the contract of an answer-cache store
+  against one, for the author of a custom store.
 
 The module is pure Python and part of the base install. It imports neither a
 provider SDK nor pytest, so it also runs under Pyodide.
@@ -45,10 +45,12 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
+from kavalai.answer_cache import BaseAnswerCache, CachedAnswer
 from kavalai.db import ModelCallStat as ModelCallRecord
 from kavalai.llm_clients import registry
 from kavalai.llm_clients.base_client import (
@@ -71,6 +73,7 @@ __all__ = [
     "FakeEmbeddingClient",
     "FakeProviders",
     "fake_providers",
+    "check_answer_cache",
 ]
 
 _WORD = re.compile(r"\w+")
@@ -559,3 +562,95 @@ def fake_providers(
     finally:
         for restore in reversed(restores):
             restore()
+
+
+async def check_answer_cache(cache: BaseAnswerCache) -> None:
+    """Run the contract of :class:`~kavalai.answer_cache.BaseAnswerCache`.
+
+    Call it from a test of a custom store, on an empty store::
+
+        async def test_my_store():
+            await check_answer_cache(MyStore(...))
+
+    It covers the three required methods and each optional method the store
+    declares in ``capabilities``, and leaves the store empty of the entries
+    it wrote. The keys it uses begin with ``conformance-``.
+
+    Raises:
+        AssertionError: The store departs from the contract; the message says
+            where.
+    """
+    now = datetime.now(timezone.utc)
+
+    def entry(answer: str, *, scope: Optional[str] = "user-1", age: int = 0):
+        return CachedAnswer(
+            output_data={"agent_response": answer, "items": [1, 2]},
+            input_data={"user_message": "question"},
+            agent_name="conformance-agent",
+            scope=scope,
+            fingerprint="f" * 64,
+            source_run_id=None,
+            created_at=now - timedelta(seconds=age),
+            expires_at=now - timedelta(seconds=age) + timedelta(seconds=60),
+        )
+
+    first, second = "conformance-" + "1" * 52, "conformance-" + "2" * 52
+
+    assert await cache.get(first) is None, "get() of a missing key must be None."
+
+    stored = entry("one")
+    await cache.set(first, stored)
+    assert (
+        await cache.get(first) == stored
+    ), "get() must return the entry set() stored, every field intact."
+
+    replacement = entry("two")
+    await cache.set(first, replacement)
+    assert (
+        await cache.get(first) == replacement
+    ), "set() on an existing key must replace the entry."
+
+    await cache.set(second, entry("other", scope=None))
+    await cache.delete(first)
+    assert await cache.get(first) is None, "delete() must remove the entry."
+    assert await cache.get(second) is not None, "delete() must leave other keys alone."
+    await cache.delete(first)
+
+    if cache.supports("list_entries"):
+        await cache.set(first, entry("listed"))
+        listed = await cache.list_entries("conformance-agent")
+        assert {key for key, _ in listed} == {
+            first,
+            second,
+        }, "list_entries() must return the agent's entries with their keys."
+        assert (
+            await cache.list_entries("conformance-nobody") == []
+        ), "list_entries() must filter by agent."
+        assert (
+            len(await cache.list_entries("conformance-agent", limit=1)) == 1
+        ), "list_entries() must honour limit."
+
+    if cache.supports("delete_scope"):
+        await cache.set(first, entry("scoped"))
+        removed = await cache.delete_scope("conformance-agent", "user-1")
+        assert removed == 1, "delete_scope() must return how many it removed."
+        assert (
+            await cache.get(first) is None
+        ), "delete_scope() must remove the scope's entries."
+        assert (
+            await cache.get(second) is not None
+        ), "delete_scope() must leave the global scope alone."
+
+    if cache.supports("purge_expired"):
+        await cache.set(first, entry("old", age=3600))
+        removed = await cache.purge_expired()
+        assert removed >= 1, "purge_expired() must return how many it removed."
+        assert (
+            await cache.get(first) is None
+        ), "purge_expired() must remove an expired entry."
+        assert (
+            await cache.get(second) is not None
+        ), "purge_expired() must keep an entry that has not expired."
+
+    await cache.delete(first)
+    await cache.delete(second)

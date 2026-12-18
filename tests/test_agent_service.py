@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -5,7 +6,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, update
 
-from kavalai.agent_service import AgentService, _orm_stat, get_feedback_attachment
+from kavalai.agent_service import (
+    AgentService,
+    _orm_stat,
+    get_feedback_attachment,
+    history_window_size,
+)
 from kavalai.db import (
     ChatMessage,
     DatabaseManager,
@@ -23,6 +29,7 @@ from kavalai.feedback import (
     FeedbackTargetNotFound,
 )
 from kavalai.llm_clients.base_client import ModelCallStat as PydModelCallStat
+from kavalai.migrate_db import migrate
 
 
 def _utc(moment: datetime) -> datetime:
@@ -67,18 +74,30 @@ async def _session_with_history(service, session_maker, agent, last_activity):
     return session
 
 
-@pytest.fixture(params=["postgres", "sqlite-compat"])
-def session_maker(request, agents_session_maker):
-    """The service, run against both session implementations.
+@pytest.fixture(scope="session")
+def aiosqlite_session_maker(tmp_path_factory):
+    """A SQLite file migrated by Alembic and opened through ``aiosqlite``: what
+    an agent server given ``KAVALAI_DB_URI=sqlite:///…`` runs on."""
+    uri = f"sqlite:///{tmp_path_factory.mktemp('agents') / 'agents.db'}"
+    migrate("agents", uri=uri)
+    return DatabaseManager().get_sessionmaker(uri=uri)
+
+
+@pytest.fixture(params=["postgres", "sqlite", "sqlite-compat"])
+def session_maker(request, agents_session_maker, aiosqlite_session_maker):
+    """The service, run against every session implementation.
 
     The browser leg matters: under Pyodide there is no greenlet and no
     ``aiosqlite``, so ``AgentService`` runs over ``AsyncSessionShim``, a
     hand-written facade. A method the service starts using but the shim never
     implemented does not fail here at import — it fails for a user, mid-session,
-    in the browser. Running the same suite over both keeps the facade honest.
+    in the browser. The ``sqlite`` leg is the same dialect over the real async
+    driver and a schema built by the migrations rather than ``create_all``.
     """
     if request.param == "postgres":
         return agents_session_maker
+    if request.param == "sqlite":
+        return aiosqlite_session_maker
     return DatabaseManager().get_sqlite_compat_sessionmaker()
 
 
@@ -224,6 +243,7 @@ class TestAgentService:
                 completion_tokens=10,
                 total_tokens=110,
                 cached_prompt_tokens=20,
+                cache_write_prompt_tokens=8,
                 reasoning_tokens=3,
                 duration_seconds=1.0,
                 request_data={"messages": [{"content": "How many claims?"}]},
@@ -280,6 +300,7 @@ class TestAgentService:
             "prompt_tokens": 157,
             "completion_tokens": 15,
             "cached_prompt_tokens": 20,
+            "cache_write_prompt_tokens": 8,
             "reasoning_tokens": 3,
             "total_tokens": 172,
             "average_seconds": pytest.approx(1.5),
@@ -715,6 +736,30 @@ class TestAgentService:
         assert await window(max_chars=0) == []
         assert await window(max_chars=100) == ["aaaa", "bb", "cccccc", "d"]
         assert await window(limit=2, max_chars=100) == ["cccccc", "d"]
+
+    async def test_a_long_history_keeps_its_first_message_for_a_step_of_turns(
+        self, session_maker
+    ):
+        """A window that started one message later every turn would never
+        begin with the messages a provider's prompt cache already holds."""
+        service = AgentService(session_maker)
+        agent = await service.get_or_create_agent(name=f"Stepped-{uuid4()}")
+        session = await service.get_or_create_session(agent_id=agent.id)
+
+        async def window_after_one_more_message(index):
+            await service.add_chat_message(
+                agent.id, session.id, "user", f"message {index}"
+            )
+            messages = await service.get_chat_history(session.id, limit=10)
+            return [message.content for message in messages]
+
+        windows = [await window_after_one_more_message(i) for i in range(14)]
+
+        assert windows[9] == [f"message {i}" for i in range(10)]
+        # Messages 11 and 12 both find the window starting at "message 2".
+        assert windows[10] == [f"message {i}" for i in range(2, 11)]
+        assert windows[11] == [f"message {i}" for i in range(2, 12)]
+        assert windows[12][0] == windows[13][0] == "message 4"
 
     async def test_model_calls_carry_their_run(self, session_maker):
         service = AgentService(session_maker)
@@ -1311,3 +1356,123 @@ class TestFeedback:
             )
             == 0
         )
+
+
+@pytest.mark.parametrize(
+    "total, limit, kept",
+    [
+        (0, 50, 0),
+        (50, 50, 50),
+        (51, 50, 41),
+        (60, 50, 50),
+        (61, 50, 41),
+        (7, 2, 2),
+        (7, 0, 0),
+    ],
+)
+def test_history_window_size_drops_the_oldest_messages_a_step_at_a_time(
+    total, limit, kept
+):
+    assert history_window_size(total, limit) == kept
+
+
+async def test_the_database_answer_cache_meets_the_contract(session_maker):
+    from kavalai.answer_cache import DatabaseAnswerCache
+    from kavalai.testing import check_answer_cache
+
+    await check_answer_cache(DatabaseAnswerCache(AgentService(session_maker)))
+
+
+async def test_cached_answers_are_listed_newest_first_and_purged_by_expiry(
+    session_maker,
+):
+    from datetime import timedelta
+
+    from kavalai.answer_cache import CachedAnswer
+
+    service = AgentService(session_maker)
+    now = datetime.now(timezone.utc)
+
+    def entry(age_seconds, lifetime):
+        created = now - timedelta(seconds=age_seconds)
+        return CachedAnswer(
+            output_data={"agent_response": "yes"},
+            input_data={"user_message": "is it?"},
+            agent_name="cache-listing",
+            scope=None,
+            fingerprint="f" * 64,
+            source_run_id=uuid4(),
+            created_at=created,
+            expires_at=created + timedelta(seconds=lifetime),
+        )
+
+    await service.set_cached_answer("old" + "0" * 61, entry(3600, 60))
+    await service.set_cached_answer("new" + "0" * 61, entry(10, 600))
+
+    listed = await service.list_cached_answers("cache-listing")
+    assert [key[:3] for key, _ in listed] == ["new", "old"]
+    assert listed[0][1].expires_at.tzinfo is not None
+    assert len(await service.list_cached_answers("cache-listing", limit=1)) == 1
+
+    assert await service.purge_cached_answers() == 1
+    assert await service.get_cached_answer("old" + "0" * 61) is None
+    assert await service.delete_cached_answers("cache-listing", None) == 1
+
+
+async def test_a_run_served_from_the_cache_is_marked(session_maker):
+    service = AgentService(session_maker)
+    agent, session, run = await service.initialize_workflow_run(
+        agent_name="cache-marking", input_data={"user_message": "hi"}
+    )
+    source = uuid4()
+
+    updated = await service.update_run(
+        run.id, output_data={"a": 1}, cached=True, cache_source_run_id=source
+    )
+
+    assert updated.cached is True
+    assert updated.cache_source_run_id == source
+
+
+def answer_entry(number):
+    from kavalai.answer_cache import CachedAnswer
+
+    now = datetime.now(timezone.utc)
+    return CachedAnswer(
+        output_data={"writer": number},
+        input_data={"user_message": "same question"},
+        agent_name="cache-race",
+        scope=None,
+        fingerprint="f" * 64,
+        source_run_id=uuid4(),
+        created_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+
+
+@pytest.mark.parametrize("writers", [2, 8])
+async def test_concurrent_writers_of_one_key_leave_one_entry(
+    agents_db_config, migrated_agents_db, writers
+):
+    """Runs that store the same answer at once each succeed, and one of the
+    answers stays. The pool is as wide as the writers, so their transactions
+    overlap rather than queue for one connection."""
+    wide = DatabaseManager().get_sessionmaker(
+        uri=agents_db_config["uri"],
+        schema=agents_db_config["schema"],
+        pool_size=writers,
+        max_overflow=0,
+    )
+    service = AgentService(wide)
+    try:
+        for _ in range(5):
+            key = uuid4().hex * 2
+            await asyncio.gather(
+                *(service.set_cached_answer(key, answer_entry(n)) for n in range(writers))
+            )
+            stored = await service.get_cached_answer(key)
+            assert stored.output_data["writer"] in range(writers)
+            assert len(await service.list_cached_answers("cache-race", limit=1000)) == 1
+            await service.delete_cached_answer(key)
+    finally:
+        await wide.kw["bind"].dispose()

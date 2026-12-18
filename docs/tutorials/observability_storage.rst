@@ -225,8 +225,9 @@ identical tables — so a run looks identical wherever it lives:
        provider's status code, and the agent, session and run that made the
        call. Failed attempts are recorded too, so a rate-limit storm shows up
        here rather than only in the logs. Where the provider reports them,
-       ``cached_prompt_tokens`` and ``reasoning_tokens`` break out the parts of
-       the totals that are billed differently. There is no ``cost`` column: see
+       ``cached_prompt_tokens``, ``cache_write_prompt_tokens`` and
+       ``reasoning_tokens`` break out the parts of the totals that are billed
+       differently. There is no ``cost`` column: see
        :doc:`../guides/observability`.
 
 The first four are written by ``AgentService``; ``tasks`` and

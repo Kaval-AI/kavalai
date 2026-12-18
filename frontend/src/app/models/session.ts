@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -27,6 +25,8 @@ export interface SessionSummary {
   /** Caller-supplied key. Evaluation runs use `eval:{suite}:{tag}:{case}:{repeat}`. */
   external_id: string | null;
   runs_count: number;
+  /** How many of the runs were served from the answer cache. */
+  cached_runs_count: number;
   tasks_count: number;
   messages_count: number;
   errors_count: number;
@@ -54,7 +54,8 @@ export type SessionFeedbackCondition = 'up' | 'down' | 'any' | 'none' | 'comment
  * `AgentService.getSessions`. A list holds conditions of which any may match;
  * the groups must all match. `analysed: false` keeps the conversations
  * without an assessment and cannot be combined with `sentiment`, `outcome`
- * or `issue`, which select analysed ones.
+ * or `issue`, which select analysed ones. `cached` keeps the conversations
+ * with (`true`) or without (`false`) an answer served from the answer cache.
  */
 export interface SessionFilters {
   feedback?: SessionFeedbackCondition[];
@@ -62,6 +63,7 @@ export interface SessionFilters {
   outcome?: Outcome[];
   issue?: IssueKind[];
   analysed?: boolean;
+  cached?: boolean;
 }
 
 export interface SessionDetails {

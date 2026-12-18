@@ -21,5 +21,6 @@ For readers who have not built with language models before,
    Streaming <streamer>
    Observability & storage <observability_storage>
    Serving over HTTP <serving>
+   Caching <caching>
    Running in the browser <run_in_browser>
    How Kaval.AI compares <comparison>

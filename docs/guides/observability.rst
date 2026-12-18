@@ -99,16 +99,28 @@ LangSmith price at ingestion, Pydantic AI defers to the separate
 There is a second reason, and it is the stronger one: **cached input tokens are
 billed at a fraction of fresh ones**, so a cost derived from an
 undifferentiated ``prompt_tokens`` is not merely stale, it is wrong by a
-multiple. Kaval.AI therefore records ``cached_prompt_tokens`` and
-``reasoning_tokens`` alongside the totals, wherever the provider reports them,
-which is exactly what a price table needs to be applied correctly:
+multiple. Kaval.AI therefore records ``cached_prompt_tokens``,
+``cache_write_prompt_tokens`` and ``reasoning_tokens`` alongside the totals,
+wherever the provider reports them, which is exactly what a price table needs
+to be applied correctly.
+
+``prompt_tokens`` is the whole input of a call on every provider. Two parts of
+it are billed at rates of their own: the input *read* from the provider's
+prompt cache (``cached_prompt_tokens``), at a fraction of the fresh price, and
+the input *written* to the cache (``cache_write_prompt_tokens``), at a premium
+on the providers that charge for the write. What remains is fresh input:
 
 .. code-block:: python
 
    for call in await service.get_model_call_stats(call_type="llm", limit=5):
-       fresh = (call.prompt_tokens or 0) - (call.cached_prompt_tokens or 0)
-       print(call.model, fresh, call.cached_prompt_tokens,
-             call.completion_tokens)
+       read = call.cached_prompt_tokens or 0
+       written = call.cache_write_prompt_tokens or 0
+       fresh = (call.prompt_tokens or 0) - read - written
+       print(call.model, fresh, read, written, call.completion_tokens)
+
+The write count is what shows a cache that costs more than it saves: a prompt
+written on every call and never read has a write count as large as its input
+and a read count of zero.
 
 Pricing those numbers is a few lines against a table you control — and it keeps
 the price of a model somewhere you can correct in an afternoon, rather than
