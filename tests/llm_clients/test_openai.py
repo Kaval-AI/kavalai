@@ -492,12 +492,17 @@ def test_without_prompt_cache_no_cache_parameter_is_sent(parameters):
 
 
 @pytest.mark.integration
+@pytest.mark.costly
 @openai_key
-async def test_openai_reads_a_repeated_prompt_from_the_cache():
-    """The same long prompt prefix twice: the second call reads it."""
+@pytest.mark.parametrize("lifetime", ["short", "long"])
+async def test_openai_reads_a_repeated_prompt_from_the_cache(lifetime):
+    """The same long prompt prefix twice: the second call reads it.
+
+    ``long`` asks for the twelve-hour lifetime, which not every model offers.
+    """
     stats = StatsCollector()
     client = real_client(
-        stats, prompt_cache="short", prompt_cache_key="kavalai-cache-smoke-test"
+        stats, prompt_cache=lifetime, prompt_cache_key="kavalai-cache-smoke-test"
     )
     await ask_twice_with_a_long_shared_prefix(client)
 

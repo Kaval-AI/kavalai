@@ -191,6 +191,7 @@ asyncio_default_test_loop_scope = "session"
 testpaths = ["tests", "examples", "tools"]
 markers = [
     "integration: talks to a real provider or the internet; deselected by default, run with -m integration",
+    "costly: an integration test that spends real money or minutes (long prompts, a model server in a container, a model downloaded into a browser); never run in CI. Run the ones for a client only when that client changes: pytest -m costly tests/llm_clients/test_<client>.py",
 ]
 addopts = "-m 'not integration'"
 pythonpath = ["."]

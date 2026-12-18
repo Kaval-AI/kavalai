@@ -24,6 +24,7 @@ from kavalai.llm_clients.scaleway_client import (
     scaleway_base_url,
 )
 from kavalai.workflow.clients import make_client as make_registered_client
+from tests.llm_clients.cache_cases import ask_twice_with_a_long_shared_prefix
 from tests.llm_clients.truncation_cases import (
     StatsCollector,
     streamed_text_over_the_cap_raises,
@@ -394,3 +395,22 @@ async def test_scaleway_streamed_text_over_the_cap_raises():
     await streamed_text_over_the_cap_raises(
         real_client(stats, max_output_tokens=40), stats
     )
+
+
+@pytest.mark.integration
+@pytest.mark.costly
+@scaleway_key
+@pytest.mark.asyncio
+async def test_scaleway_records_a_repeated_prompt_whole():
+    """Scaleway reports no cache read: the client sends nothing for it, both
+    calls succeed, and each records its whole input. A cached count, when the
+    service starts reporting one, is a part of that input."""
+    stats = StatsCollector()
+    await ask_twice_with_a_long_shared_prefix(
+        real_client(stats, prompt_cache="short")
+    )
+
+    first, second = stats.calls
+    assert first.prompt_tokens > 5000
+    assert abs(second.prompt_tokens - first.prompt_tokens) < 50
+    assert (second.cached_prompt_tokens or 0) <= second.prompt_tokens

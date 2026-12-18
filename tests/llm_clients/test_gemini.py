@@ -463,6 +463,7 @@ async def test_gemini_streamed_text_over_the_cap_raises():
 
 
 @pytest.mark.integration
+@pytest.mark.costly
 @gemini_key
 async def test_gemini_reads_a_repeated_prompt_from_the_cache():
     """Gemini caches implicitly: the second call reads the shared prefix."""

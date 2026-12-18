@@ -581,17 +581,22 @@ async def test_anthropic_streamed_text_over_the_cap_raises():
 
 
 @pytest.mark.integration
+@pytest.mark.costly
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not os.getenv("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set"
 )
-async def test_anthropic_reads_a_repeated_prompt_from_the_cache():
-    """The same long system prompt twice: written once, then read."""
+@pytest.mark.parametrize("lifetime", ["short", "long"])
+async def test_anthropic_reads_a_repeated_prompt_from_the_cache(lifetime):
+    """The same long system prompt twice: written once, then read.
+
+    ``long`` sends ``ttl: 1h``, which Anthropic bills at a higher write price.
+    """
     stats = StatsCollector()
     client = AnthropicClient(
         model="claude-sonnet-5",
         llm_client_parameters=LlmClientParameters(
-            prompt_cache="short", reasoning_effort="low", timeout_seconds=60.0
+            prompt_cache=lifetime, reasoning_effort="low", timeout_seconds=60.0
         ),
         model_stats_receiver=stats,
     )
