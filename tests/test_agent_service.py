@@ -5,7 +5,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, update
 
-from kavalai.agent_service import AgentService, _orm_stat, get_feedback_attachment
+from kavalai.agent_service import (
+    AgentService,
+    _orm_stat,
+    get_feedback_attachment,
+    history_window_size,
+)
 from kavalai.db import (
     ChatMessage,
     DatabaseManager,
@@ -718,6 +723,30 @@ class TestAgentService:
         assert await window(max_chars=100) == ["aaaa", "bb", "cccccc", "d"]
         assert await window(limit=2, max_chars=100) == ["cccccc", "d"]
 
+    async def test_a_long_history_keeps_its_first_message_for_a_step_of_turns(
+        self, session_maker
+    ):
+        """A window that started one message later every turn would never
+        begin with the messages a provider's prompt cache already holds."""
+        service = AgentService(session_maker)
+        agent = await service.get_or_create_agent(name=f"Stepped-{uuid4()}")
+        session = await service.get_or_create_session(agent_id=agent.id)
+
+        async def window_after_one_more_message(index):
+            await service.add_chat_message(
+                agent.id, session.id, "user", f"message {index}"
+            )
+            messages = await service.get_chat_history(session.id, limit=10)
+            return [message.content for message in messages]
+
+        windows = [await window_after_one_more_message(i) for i in range(14)]
+
+        assert windows[9] == [f"message {i}" for i in range(10)]
+        # Messages 11 and 12 both find the window starting at "message 2".
+        assert windows[10] == [f"message {i}" for i in range(2, 11)]
+        assert windows[11] == [f"message {i}" for i in range(2, 12)]
+        assert windows[12][0] == windows[13][0] == "message 4"
+
     async def test_model_calls_carry_their_run(self, session_maker):
         service = AgentService(session_maker)
         agent, session, run = await service.initialize_workflow_run(
@@ -1313,3 +1342,21 @@ class TestFeedback:
             )
             == 0
         )
+
+
+@pytest.mark.parametrize(
+    "total, limit, kept",
+    [
+        (0, 50, 0),
+        (50, 50, 50),
+        (51, 50, 41),
+        (60, 50, 50),
+        (61, 50, 41),
+        (7, 2, 2),
+        (7, 0, 0),
+    ],
+)
+def test_history_window_size_drops_the_oldest_messages_a_step_at_a_time(
+    total, limit, kept
+):
+    assert history_window_size(total, limit) == kept

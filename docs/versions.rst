@@ -135,6 +135,18 @@ Changed
   provider, and ``cached_prompt_tokens`` holds the reads alone. Nothing
   changes for a call that used no cache, which was every call unless a caller
   had enabled caching itself.
+* **The default agent templates put the stable text first.** The system
+  prompt lists the tools and the calling instructions before the task and its
+  context variables, and the step message lists the executed steps before
+  the step counter. A provider's prompt cache reuses only an unchanged
+  prefix: the tool descriptions are now shared by every run of a node, and
+  each step's message begins with the trace of the step before it. The
+  content of both templates is unchanged; a custom ``prompt_template`` or
+  ``step_template`` is not affected.
+* **A long chat history is cut in steps.** A session with more messages than
+  ``history_limit`` loses its oldest messages a fifth of the limit at a time
+  instead of one per turn, so the history keeps its first message across
+  turns and between four fifths of the limit and all of it is sent.
 * **The backoffice front end has a new look and a sidebar.** It takes the
   design of the kavalapp console: a top bar with the user menu, a sidebar
   with a project switcher above the pages of the active project, and one

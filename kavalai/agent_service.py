@@ -244,6 +244,28 @@ def _totals(row: Any) -> Dict[str, Any]:
     }
 
 
+HISTORY_WINDOW_STEPS = 5
+
+
+def history_window_size(total: int, limit: int) -> int:
+    """How many of a session's ``total`` messages its history window holds.
+
+    A session within ``limit`` is kept whole. A longer one is not cut to its
+    newest ``limit`` messages, because that window would start one message
+    later on every turn, and a provider's prompt cache reuses a conversation
+    only while it still begins with the same messages. The oldest messages
+    are dropped a step at a time instead — a step being ``limit`` divided by
+    ``HISTORY_WINDOW_STEPS`` — so the window keeps its first message for a
+    step's worth of turns and holds between four fifths of ``limit`` and all
+    of it. A ``limit`` below ``HISTORY_WINDOW_STEPS`` has a step of one
+    message, which is the plain newest-``limit`` window.
+    """
+    step = max(1, limit // HISTORY_WINDOW_STEPS)
+    surplus = max(0, total - limit)
+    dropped = -(-surplus // step) * step
+    return total - dropped
+
+
 def _orm_stat(stats: Any) -> ModelCallStat:
     """The ``model_call_stats`` row for a stats record of either kind.
 
@@ -1171,7 +1193,9 @@ class AgentService:
         """The most recent messages of a session, ordered oldest to newest.
 
         Args:
-            limit: At most this many messages.
+            limit: At most this many messages. A session with more is cut in
+                steps, not one message per turn; see
+                :func:`history_window_size`.
             max_chars: At most this many characters of content. Whole messages
                 are dropped from the oldest end until the rest fits; a message
                 is never cut, and one that does not fit ends the window.
@@ -1181,19 +1205,24 @@ class AgentService:
                 current run and gets the earlier turns only; ``limit`` and
                 ``max_chars`` then measure those turns alone.
         """
-        stmt = (
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at.desc())
-            .limit(limit)
-        )
+        in_window = [ChatMessage.session_id == session_id]
         if exclude_run_id is not None:
-            stmt = stmt.where(
+            in_window.append(
                 or_(ChatMessage.run_id.is_(None), ChatMessage.run_id != exclude_run_id)
             )
         async with self.session_maker() as session:
-            result = await session.execute(stmt)
+            result = await session.execute(
+                select(ChatMessage)
+                .where(*in_window)
+                .order_by(ChatMessage.created_at.desc())
+                .limit(limit)
+            )
             newest_first = list(result.scalars().all())
+            if limit and len(newest_first) == limit:
+                total = await session.scalar(
+                    select(func.count()).select_from(ChatMessage).where(*in_window)
+                )
+                newest_first = newest_first[: history_window_size(total, limit)]
 
         if max_chars is not None:
             kept, used = [], 0

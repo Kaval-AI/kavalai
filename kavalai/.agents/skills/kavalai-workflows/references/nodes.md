@@ -51,7 +51,7 @@ validated result stored under `output`.
 | `output` | Data type / context variable the result is written to. Required. |
 | `next` | Node to run afterwards. Required. |
 | `use_history` | Replay the session's chat history into the call. **Default `true`** — this is what gives a chatbot memory across turns. |
-| `history_limit` | Most recent messages sent, the current one included. Default `50`; `0` sends none. |
+| `history_limit` | Most recent messages sent, the current one included. Default `50`; `0` sends none. A longer session is cut a fifth of the limit at a time, so 80–100 % of the limit is sent. |
 | `history_max_chars` | Character ceiling on those messages; whole messages are dropped from the oldest end. Default: none. |
 | `llm_model` | Overrides the workflow default for this node. |
 | `llm_kwargs` | Per-node sampling/reliability overrides. `max_output_tokens` caps the output; reaching it raises `OutputTruncatedError`, never a partial answer. |
