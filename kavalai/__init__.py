@@ -187,6 +187,12 @@ from kavalai.rag import (
     SqliteRagService,
 )
 from kavalai.normalizer import Normalizer, set_default_normalizer
+from kavalai.answer_cache import (
+    GLOBAL_SCOPE,
+    BaseAnswerCache,
+    CachedAnswer,
+    MemoryAnswerCache,
+)
 from kavalai.db import EngineOptionsConflictError, db_manager
 
 __all__ = [
@@ -249,6 +255,11 @@ __all__ = [
     "BaseEmbeddingClient",
     "make_embedding_client",
     "BrowserEmbeddingClient",
+    # Answer cache
+    "GLOBAL_SCOPE",
+    "BaseAnswerCache",
+    "CachedAnswer",
+    "MemoryAnswerCache",
     # Backend registration
     "register_llm_provider",
     "register_embedding_provider",
