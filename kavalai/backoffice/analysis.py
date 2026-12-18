@@ -547,8 +547,13 @@ async def analyse_session(
     *,
     box: Optional[SecretBox],
     client_factory: ClientFactory = default_client_factory,
+    now: Optional[datetime] = None,
 ) -> SessionAssessmentOut:
     """Analyse one session now and store the assessment.
+
+    ``now`` is the time the assessment is recorded at (default: the clock).
+    :func:`run_pass` passes its own, so the daily limit counts an assessment
+    on the day the pass checked it against.
 
     Raises:
         LookupError: The session does not exist or has no messages.
@@ -618,7 +623,7 @@ async def analyse_session(
     row.prompt_tokens = tokens.prompt_tokens
     row.completion_tokens = tokens.completion_tokens
     # Set even when nothing else changed, so a repeat counts towards the daily limit.
-    row.updated_at = _now()
+    row.updated_at = now or _now()
     await bo.commit()
     return assessment_out(row)
 
@@ -764,6 +769,7 @@ async def run_pass(
             settings,
             box=box,
             client_factory=client_factory,
+            now=now,
         )
         analysed += 1
     return analysed
