@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 authors = [
     { name = "Kaval.AI Team" },
 ]
+license-files = ["LICENSE.txt", "NOTICE", "CONTRIBUTORS"]
 # Mandatory core dependencies.
 #
 # These are intentionally restricted to libraries that work under pyodide, so

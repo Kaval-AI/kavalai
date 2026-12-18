@@ -272,6 +272,7 @@ when asked. When it is, keep to the pattern it already follows:
 - Use modern Angular control flow syntax: `@if`, `@for` — never `*ngIf` / `*ngFor`
 - Build pages from `frontend/src/app/ui` and follow its `README.md`: a page opens with `ui-page-header`, uses `ui-card` / `ui-table`, shows failures as `ui-alert` with the text of `errorMessage` (never only `console.error`, never `alert()` / `confirm()`), destructive actions confirm in place or in `ui-dialog`; colours, fonts and spacing come from the tokens in `src/styles.css` (no hex literals); Tailwind only for layout; icons Font Awesome only. No DaisyUI
 - Refactor code blocks with distinct responsibilities into dedicated functions
+- A source file opens with the Apache License header and no copyright line: the copyright holders are listed once, in `CONTRIBUTORS` (referred to by `NOTICE` and shipped in the wheel through `license-files` in `pyproject.toml`)
 - Comments: no `#:` attribute comments and no dash-rule section dividers
   (`# -- core entities -----`). Explain a field in the class docstring and a
   constant in the module or function docstring, not in a comment above it. A

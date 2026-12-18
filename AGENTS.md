@@ -205,6 +205,9 @@ testing rules.
   Build pages from `frontend/src/app/ui` and follow its `README.md`
   (tokens in `src/styles.css`, Tailwind for layout only, no DaisyUI).
 - Refactor blocks with distinct responsibilities into named functions.
+- A source file opens with the Apache License header and no copyright line:
+  the copyright holders are listed once, in `CONTRIBUTORS` (referred to by
+  `NOTICE` and shipped in the wheel through `license-files`).
 - Comments: no `#:` attribute comments and no dash-rule section dividers.
   Explain a field in the class docstring and a constant in the module or
   function docstring. A comment answers *why*, not *what*; if the name already
