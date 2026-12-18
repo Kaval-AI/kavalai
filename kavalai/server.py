@@ -60,6 +60,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from kavalai.agent_service import AgentService
+from kavalai.answer_cache import GLOBAL_SCOPE
 from kavalai.db import db_manager
 from kavalai.feedback import (
     FeedbackError,
@@ -69,7 +70,7 @@ from kavalai.feedback import (
 )
 from kavalai.rag import rag_service_from_uri
 from kavalai.settings import apply_normalizer_from_env, llm_parameters_from_env
-from kavalai.llm_clients.registry import register_rag_service
+from kavalai.llm_clients.registry import make_answer_cache, register_rag_service
 from kavalai.workflow import WorkflowEngine
 from kavalai.workflow.models import WorkflowException, WorkflowStreamEvent
 from kavalai.workflow.tasklog.postgres import PostgresTaskLogger
@@ -94,11 +95,44 @@ class AgentRequest(BaseModel, Generic[InputT]):
     carrying the caller's own key. A host that serves a workflow from a route
     of its own types the body as ``AgentRequest[MyInput]``, so its clients
     speak the same protocol as the SDK's router.
+
+    The ``cache`` fields are the answer-cache arguments of
+    :meth:`~kavalai.WorkflowEngine.run`, with ``cache_global`` standing for
+    ``cache_scope=GLOBAL_SCOPE``. A client that may set them may write the
+    answers other requests are served, so the SDK's router honours them only
+    when it was built with ``cache_controls=True`` and refuses them
+    otherwise. A host's own route decides for itself and passes
+    :meth:`cache_arguments` on.
     """
 
     session_id: Optional[UUID] = None
     external_id: Optional[str] = None
     data: InputT
+    use_cache: bool = False
+    store_cache: bool = False
+    cache_ttl: Optional[float] = None
+    cache_scope: Optional[str] = None
+    cache_global: bool = False
+    cache_key: Optional[Any] = None
+
+    def cache_arguments(self) -> dict[str, Any]:
+        """The answer-cache arguments this request sets, for ``engine.run``.
+
+        Empty for a request that sets none, so the call is an ordinary run.
+
+        Raises:
+            ValueError: The request names a scope and asks for the global one.
+        """
+        if self.cache_global and self.cache_scope is not None:
+            raise ValueError("cache_scope and cache_global cannot both be set.")
+        arguments = {
+            "use_cache": self.use_cache or None,
+            "store_cache": self.store_cache or None,
+            "cache_ttl": self.cache_ttl,
+            "cache_scope": GLOBAL_SCOPE if self.cache_global else self.cache_scope,
+            "cache_key": self.cache_key,
+        }
+        return {name: value for name, value in arguments.items() if value is not None}
 
 
 def public_events(event: WorkflowStreamEvent) -> Optional[WorkflowStreamEvent]:
@@ -374,6 +408,7 @@ def create_agent_router(
     *,
     event_filter: Optional[EventFilter] = None,
     feedback: Optional[FeedbackSettings] = None,
+    cache_controls: bool = False,
 ) -> APIRouter:
     """Create a FastAPI router for a given workflow.
 
@@ -402,6 +437,13 @@ def create_agent_router(
             :class:`~kavalai.feedback.FeedbackSettings`, which takes votes,
             ratings and comments but no attachments. ``enabled=False``
             leaves the route out.
+        cache_controls: Whether a request may set the answer-cache fields of
+            :class:`AgentRequest` (``use_cache``, ``store_cache``, …). Off by
+            default, and a request that sets one is then answered 403: a
+            client that can store an answer decides what other requests of
+            its scope are served, and it chooses its own ``external_id``.
+            Turn it on only behind authentication, for callers trusted to
+            write the cache.
 
     Returns:
         An APIRouter instance with configured endpoints.
@@ -439,7 +481,32 @@ def create_agent_router(
     class OutputType(BaseModel):
         session_id: Optional[UUID]
         run_id: Optional[UUID] = None
+        cached: bool = False
         data: OutputDataType
+
+    def cache_arguments(request: AgentRequest) -> dict[str, Any]:
+        """The request's cache arguments, if this router lets clients set any.
+
+        Checked against the engine here, so that a request the engine would
+        refuse is answered 422 before a stream is opened.
+        """
+        try:
+            arguments = request.cache_arguments()
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if arguments and not cache_controls:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "This server does not accept answer-cache fields from "
+                    f"requests ({', '.join(sorted(arguments))})."
+                ),
+            )
+        try:
+            engine.check_cache_arguments(external_id=request.external_id, **arguments)
+        except WorkflowException as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return arguments
 
     @router.post("/run_agent", response_model=OutputType)
     async def run_agent(
@@ -451,9 +518,13 @@ def create_agent_router(
             input_data=input_data.data.model_dump(),
             session_id=str(input_data.session_id) if input_data.session_id else None,
             external_id=input_data.external_id,
+            **cache_arguments(input_data),
         )
         return OutputType(
-            session_id=state.session_id, run_id=state.run_id, data=state.output_data
+            session_id=state.session_id,
+            run_id=state.run_id,
+            cached=state.cached,
+            data=state.output_data,
         )
 
     @router.post("/stream_agent")
@@ -472,6 +543,7 @@ def create_agent_router(
             input_data=input_data.data.model_dump(),
             session_id=str(input_data.session_id) if input_data.session_id else None,
             external_id=input_data.external_id,
+            **cache_arguments(input_data),
         )
         return sse_response(events, event_filter=event_filter)
 
@@ -542,6 +614,7 @@ def create_agent_app(
     *,
     event_filter: Optional[EventFilter] = None,
     feedback: Optional[FeedbackSettings] = None,
+    cache_controls: bool = False,
 ) -> FastAPI:
     """Create a FastAPI application for a given workflow.
 
@@ -559,6 +632,8 @@ def create_agent_app(
             :func:`create_agent_router`.
         feedback: What ``POST /feedback`` accepts; see
             :func:`create_agent_router`.
+        cache_controls: Whether requests may set the answer-cache fields;
+            see :func:`create_agent_router`.
 
     Returns:
         A FastAPI application instance.
@@ -593,6 +668,7 @@ def create_agent_app(
         auth_dependency=auth_dependency,
         event_filter=event_filter,
         feedback=feedback,
+        cache_controls=cache_controls,
     )
     app.include_router(router)
 
@@ -702,6 +778,15 @@ def create_app_from_env_conf(
       and response to its span (optional, default: false).
     - KAVALAI_AGENT_FEEDBACK_ATTACHMENTS: Accept image attachments on
       ``POST /feedback`` (optional, default: false).
+    - KAVALAI_AGENT_ANSWER_CACHE: Where cached answers are kept — a
+      registered answer-cache name (``memory``), or a URI whose scheme is one
+      (optional, default: the agent database).
+    - KAVALAI_AGENT_CACHE_TTL_SECONDS: Seconds a cached answer lives when the
+      request that stores it names no lifetime, passed to the engine as
+      ``cache_ttl`` (optional, default: none, and storing then needs a
+      lifetime of its own).
+    - KAVALAI_AGENT_CACHE_CONTROLS: Let requests set the answer-cache fields
+      (optional, default: false).
 
     Args:
         workflow_path: Path to the workflow YAML file.
@@ -827,6 +912,17 @@ def create_app_from_env_conf(
     else:
         logger.info("OpenTelemetry export: off")
 
+    answer_cache = env.str("KAVALAI_AGENT_ANSWER_CACHE", "")
+    cache_ttl_setting = env.str("KAVALAI_AGENT_CACHE_TTL_SECONDS", "")
+    cache_ttl = float(cache_ttl_setting) if cache_ttl_setting else None
+    cache_controls = env.bool("KAVALAI_AGENT_CACHE_CONTROLS", False)
+    logger.info(
+        "Answer cache: "
+        f"{mask_db_uri(answer_cache) if answer_cache else 'the agent database'}"
+        f", default lifetime {f'{cache_ttl:g} s' if cache_ttl else '(none)'}"
+        f", request controls {'on' if cache_controls else 'off'}"
+    )
+
     logger.info(f"Loading workflow from {workflow_path}.")
     engine = WorkflowEngine.from_yaml_path(
         workflow_path,
@@ -836,6 +932,8 @@ def create_app_from_env_conf(
         default_llm_parameters=default_llm_parameters,
         run_timeout=run_timeout,
         telemetry=telemetry,
+        answer_cache=make_answer_cache(answer_cache) if answer_cache else None,
+        cache_ttl=cache_ttl,
     )
     if telemetry is not None:
         from kavalai.otel import configure_sdk
@@ -853,6 +951,7 @@ def create_app_from_env_conf(
         session_provider=session_provider,
         event_filter=public_events if public else None,
         feedback=FeedbackSettings(attachments=attachments),
+        cache_controls=cache_controls,
     )
 
 

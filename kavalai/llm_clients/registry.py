@@ -263,6 +263,7 @@ class Registry:
 llm_providers = Registry("LLM provider", "register_llm_provider")
 embedding_providers = Registry("embedding provider", "register_embedding_provider")
 rag_services = Registry("RAG service", "register_rag_service")
+answer_caches = Registry("answer cache", "register_answer_cache")
 
 
 # Built-ins are registered as dotted paths rather than imported classes: the
@@ -299,10 +300,15 @@ _BUILTIN_RAG_SERVICES = {
     "sqlite": "kavalai.rag.sqllite.SqliteRagService",
 }
 
+_BUILTIN_ANSWER_CACHES = {
+    "memory": "kavalai.answer_cache.MemoryAnswerCache",
+}
+
 for _registry, _builtins in (
     (llm_providers, _BUILTIN_LLM_PROVIDERS),
     (embedding_providers, _BUILTIN_EMBEDDING_PROVIDERS),
     (rag_services, _BUILTIN_RAG_SERVICES),
+    (answer_caches, _BUILTIN_ANSWER_CACHES),
 ):
     for _name, _path in _builtins.items():
         _registry.register(_name, _path)
@@ -394,6 +400,55 @@ def make_rag_service(name: str = DEFAULT_NAME, **kwargs: Any) -> Any:
     return rag_services.build(name, **kwargs)
 
 
+def register_answer_cache(
+    name: str,
+    target: Target,
+    *,
+    replace: bool = False,
+    validate: bool = False,
+    **defaults: Any,
+) -> None:
+    """Register an answer-cache store under ``name``.
+
+    The target is a :class:`~kavalai.BaseAnswerCache` subclass, a dotted path
+    to one, or a callable returning one. The name is what selects the store
+    for an agent server — as it stands, or as the scheme of a URI, which the
+    store then receives as ``uri=``::
+
+        register_answer_cache("redis", "mycorp.caching.RedisAnswerCache")
+        cache = make_answer_cache("redis://cache.internal:6379/0")
+
+    ``memory`` is registered by the library. The store in the agent database
+    is not a registration: an engine without a store builds it over its own
+    ``agent_service``.
+    """
+    answer_caches.register(name, target, replace=replace, validate=validate, **defaults)
+
+
+def make_answer_cache(spec: str, **kwargs: Any) -> Any:
+    """Construct a registered answer-cache store.
+
+    Args:
+        spec: A registered name (``memory``), or a URI whose scheme is one
+            (``redis://host:6379/0``). The URI is passed to the store as
+            ``uri=``.
+        **kwargs: Extra constructor arguments, overriding any bound at
+            registration.
+
+    Raises:
+        RegistryError: No store is registered under the name or scheme.
+    """
+    name, is_uri, _ = spec.partition("://")
+    if is_uri:
+        kwargs.setdefault("uri", spec)
+    return answer_caches.build(name, **kwargs)
+
+
+def registered_answer_caches() -> list[str]:
+    """Every registered answer-cache name, sorted."""
+    return answer_caches.names()
+
+
 def registered_llm_providers() -> list[str]:
     """Every registered LLM provider name, sorted."""
     return llm_providers.names()
@@ -422,3 +477,4 @@ def verify_registrations() -> None:
     llm_providers.verify()
     embedding_providers.verify()
     rag_services.verify()
+    answer_caches.verify()

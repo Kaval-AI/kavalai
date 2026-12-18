@@ -1494,9 +1494,38 @@ class WorkflowEngine:
                     await run_logger.flush()
                 self._log_token_usage(invocation_id, token_stats)
 
-    def _cache_request(
+    def check_cache_arguments(
         self,
-        run_context: RunContext,
+        *,
+        external_id: Optional[str] = None,
+        use_cache: bool = False,
+        store_cache: bool = False,
+        cache_ttl: Optional[float] = None,
+        cache_scope: Optional[CacheScope] = None,
+        cache_key: Any = None,
+    ) -> None:
+        """Refuse answer-cache arguments a run could not honour.
+
+        What :meth:`run_stream` checks before it records anything, for a host
+        that wants to answer a bad request before it starts a stream.
+
+        Raises:
+            WorkflowException: The arguments name no scope, no lifetime to
+                store under, or a key that is not JSON-serialisable; the
+                engine has nowhere to keep answers; or cache arguments are
+                given without ``use_cache`` or ``store_cache``.
+        """
+        self._resolved_cache_arguments(
+            external_id=external_id,
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_ttl=cache_ttl,
+            cache_scope=cache_scope,
+            cache_key=cache_key,
+        )
+
+    def _resolved_cache_arguments(
+        self,
         *,
         external_id: Optional[str],
         use_cache: bool,
@@ -1504,8 +1533,8 @@ class WorkflowEngine:
         cache_ttl: Optional[float],
         cache_scope: Optional[CacheScope],
         cache_key: Any,
-    ) -> Optional[CacheRequest]:
-        """What this run asked of the answer cache, or ``None`` for nothing.
+    ) -> Optional[tuple[BaseAnswerCache, Optional[str], Optional[float]]]:
+        """The store, scope and lifetime of a run's cache use, or ``None``.
 
         Every refusal is raised here, before the run is recorded: a cache
         argument that was silently ignored would be a run the caller believes
@@ -1538,26 +1567,49 @@ class WorkflowEngine:
             )
         if ttl is not None and ttl <= 0:
             raise WorkflowException(f"cache_ttl must be positive, got {ttl}.")
+        try:
+            scope = resolve_scope(cache_scope, external_id)
+            if cache_key is not None:
+                fingerprint(cache_key)
+        except ValueError as error:
+            raise WorkflowException(
+                str(error).replace("The value", "cache_key")
+            ) from error
+        return self._answer_cache(), scope, ttl
 
+    def _cache_request(
+        self,
+        run_context: RunContext,
+        *,
+        use_cache: bool,
+        store_cache: bool,
+        cache_key: Any,
+        **arguments: Any,
+    ) -> Optional[CacheRequest]:
+        """What this run asked of the answer cache, or ``None`` for nothing."""
+        resolved = self._resolved_cache_arguments(
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_key=cache_key,
+            **arguments,
+        )
+        if resolved is None:
+            return None
+        store, scope, ttl = resolved
+        workflow = self._workflow_fingerprint(run_context.template_overrides)
         asked = (
             run_context.data["input"].model_dump(mode="json")
             if cache_key is None
             else cache_key
         )
-        workflow = self._workflow_fingerprint(run_context.template_overrides)
-        try:
-            scope = resolve_scope(cache_scope, external_id)
-            key = answer_cache_key(
+        return CacheRequest(
+            store=store,
+            key=answer_cache_key(
                 agent_name=self.graph.name,
                 workflow_fingerprint=workflow,
                 scope=scope,
                 value=asked,
-            )
-        except ValueError as error:
-            raise WorkflowException(str(error)) from error
-        return CacheRequest(
-            store=self._answer_cache(),
-            key=key,
+            ),
             scope=scope,
             workflow_fingerprint=workflow,
             read=use_cache,
