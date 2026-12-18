@@ -163,6 +163,7 @@ pytest tests/test_functionkernel.py
 
 - Framework: `pytest` + `pytest-asyncio`
 - **Integration tests are deselected by default.** Anything that talks to a real provider or the internet carries `@pytest.mark.integration`, and `addopts = "-m 'not integration'"` in `pyproject.toml` skips them; `pytest -m integration` runs only them, which is what the second CI step does (each is still `skipif`-gated on its API key, so a missing secret skips rather than fails). There is one smoke test per LLM provider, not one per model: the runtime keeps **no model catalogue** and drops **no parameter** — a model that rejects a parameter fails the call with the provider's own error, which is the intended behaviour
+- **Costly tests run only for the client you changed.** A live test that spends real money or minutes carries `@pytest.mark.costly` as well as `integration`: the prompt-cache cases (`tests/llm_clients/cache_cases.py`, two prompts of thousands of tokens per provider, `short` and `long` for OpenAI and Anthropic), every Ollama live test (it starts an `ollama/ollama` container through testcontainers unless `OLLAMA_HOST` answers; models kept in `~/.cache/kavalai-tests/ollama`) and the WebGPU browser tests (`tests/llm_clients/webgpu_page.py`: headless Chromium with WebGPU serves a wheel of the checkout and the docs chatbot demo, and `test_browser_client.py` runs the run-in-browser memory check and a `BrowserLLMClient` call through the real bridge; profile and model in `~/.cache/kavalai-tests/webgpu-chromium`). CI runs `-m 'integration and not costly'`. When you change a client, run that client's costly tests and no others — `.venv/bin/dotenv run -- .venv/bin/python -m pytest -m costly tests/llm_clients/test_<client>.py` — and run all of them only when a change touches every client (`base_client.py`, the streamer, `cache_cases.py`). The browser tests are the run-in-browser acceptance check (see Documentation)
 - Tests never call a real model: use `kavalai.testing` rather than a hand-written `BaseLlmClient` subclass — pass `ScriptedLlmClient([...])` as `client_factory=`, or wrap the test in `with fake_providers(llm=...)` when the engine is built elsewhere; RAG tests assign `service.embedding_client = FakeEmbeddingClient()` or register it through `fake_providers` (`tests/rag/test_conformance.py` keeps its fixed vectors so its rankings are chosen by inspection). With a transient-error reply, patch `asyncio.sleep` in `kavalai.llm_clients.with_retry` to skip the backoff
 - Target: **100% coverage** for new and modified code
 - Keep tests for a single source file in a single test file (e.g. `agent.py` → `test_agent.py`)
@@ -231,9 +232,14 @@ when asked. When it is, keep to the pattern it already follows:
   must pass the memory check in a real WebGPU browser against the built docs:
   in the chat widget send "Hi, I am John", then in the next turn ask "What is
   my name?" — the reply must contain the name. `tests/test_chatbot_demo.py::
-  test_chatbot_remembers_earlier_turns` covers only the Python/engine layer;
-  the JS bridge and WebLLM layer (model loading, session reuse, history
-  delivery) is exercised only by this manual check, so run it before committing.
+  test_chatbot_remembers_earlier_turns` covers only the Python/engine layer.
+  The JS bridge and WebLLM layer (model loading, session reuse, history
+  delivery) are covered by `pytest -m costly tests/llm_clients/test_browser_client.py`,
+  which sends those two messages through the demo in headless Chromium with
+  WebGPU — the demo partial and a wheel of the checkout, not the built docs.
+  Run it before committing; check the built docs by hand as well when the
+  change is to the docs build (`docs/_ext/kaval_playground.py`,
+  `docs/_static/pyodide/`) or the machine has no WebGPU.
 - **Writing style.** The documentation is written in an academic, clean
   register, and new pages and edits must match it:
   - Declarative sentences in the present tense; plain, precise vocabulary.
@@ -412,5 +418,6 @@ docker run ... agent-server        # needs KAVALAI_AGENT_WORKFLOW_PATH, KAVALAI_
 docker run ... agent-migrations
 ```
 
-`docker-compose.yml` also provides a `torproxy` service (Tor + Privoxy proxy, `dperson/torproxy`)
-and a `crawl4ai` service (`unclecode/crawl4ai`, REST API on port 11235).
+`docker-compose.yml` holds only what local development and the tests use: `postgres_db`
+(pgvector on 6543) and `crawl4ai` (`unclecode/crawl4ai`, REST API on 11235). There is no
+Ollama service — `tests/llm_clients/test_ollama.py` starts its own container.

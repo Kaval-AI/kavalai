@@ -140,6 +140,9 @@ uv run --env-file .env pytest
 
 # Only the tests that talk to real providers (deselected by default)
 .venv/bin/dotenv run -- .venv/bin/python -m pytest -m integration
+
+# One client's costly tests, after changing that client
+.venv/bin/dotenv run -- .venv/bin/python -m pytest -m costly tests/llm_clients/test_openai.py
 ```
 
 Tests marked `integration` hit a real provider or the internet; `addopts` in
@@ -147,6 +150,18 @@ Tests marked `integration` hit a real provider or the internet; `addopts` in
 one smoke test per provider, not one per model: the runtime keeps no model
 catalogue and never drops a parameter — an unsupported one fails the call with
 the provider's own error.
+
+Tests marked `costly` as well spend real money or minutes: the prompt-cache
+cases in `tests/llm_clients/cache_cases.py` (two prompts of thousands of
+tokens per provider), the Ollama tests (they start an `ollama/ollama`
+container through testcontainers unless `OLLAMA_HOST` answers) and the WebGPU
+browser tests in `tests/llm_clients/test_browser_client.py` (headless Chromium
+serving a wheel of the checkout and the docs chatbot demo; they automate the
+run-in-browser memory check). CI runs `-m 'integration and not costly'`. Run
+the costly tests of the client you changed, and no others; run them all only
+when a change touches every client (`base_client.py`, the streamer,
+`cache_cases.py`). Models are kept in `~/.cache/kavalai-tests/`, so only the
+first run downloads them.
 
 `conftest.py` does not auto-load `.env`, so integration tests gated on
 `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`
@@ -262,9 +277,14 @@ when asked. When it is, keep to the pattern it already follows:
   must pass the memory check in a real WebGPU browser against the built docs:
   in the chat widget send "Hi, I am John", then in the next turn ask "What is
   my name?" — the reply must contain the name. `tests/test_chatbot_demo.py::
-  test_chatbot_remembers_earlier_turns` covers only the Python/engine layer;
-  the JS bridge and WebLLM layer (model loading, session reuse, history
-  delivery) is exercised only by this manual check, so run it before committing.
+  test_chatbot_remembers_earlier_turns` covers only the Python/engine layer.
+  The JS bridge and WebLLM layer (model loading, session reuse, history
+  delivery) are covered by `pytest -m costly tests/llm_clients/test_browser_client.py`,
+  which sends those two messages through the demo in headless Chromium with
+  WebGPU — the demo partial and a wheel of the checkout, not the built docs.
+  Run it before committing; check the built docs by hand as well when the
+  change is to the docs build (`docs/_ext/kaval_playground.py`,
+  `docs/_static/pyodide/`) or the machine has no WebGPU.
 
 ## Evaluation & acceptance testing
 
