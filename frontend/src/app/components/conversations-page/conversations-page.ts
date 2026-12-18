@@ -113,6 +113,13 @@ export const ANALYSED_OPTIONS: { value: boolean | null; label: string; testid: s
   { value: false, label: 'Not analysed', testid: 'analysed-no' },
 ];
 
+/** Whether a conversation has an answer served from the answer cache: either (`null`), with, or without. */
+export const CACHED_OPTIONS: { value: boolean | null; label: string; testid: string }[] = [
+  { value: null, label: 'Any', testid: 'cached-any' },
+  { value: true, label: 'Served from cache', testid: 'cached-yes' },
+  { value: false, label: 'Never from cache', testid: 'cached-no' },
+];
+
 /**
  * The values of a comma-separated query value (`up,none`) that `options`
  * offers, in their order; unknown and repeated values are dropped.
@@ -127,7 +134,7 @@ export function parseFeedbackParam(value: string | null | undefined): SessionFee
   return parseListParam(value, FEEDBACK_OPTIONS);
 }
 
-/** An `analysed` query value: `true`, `false`, or anything else for either. */
+/** An `analysed` or `cached` query value: `true`, `false`, or anything else for either. */
 export function parseAnalysedParam(value: string | null | undefined): boolean | null {
   return value === 'true' ? true : value === 'false' ? false : null;
 }
@@ -231,6 +238,7 @@ export class ConversationsPage implements OnInit {
   readonly outcomeOptions = OUTCOME_OPTIONS;
   readonly issueOptions = ISSUE_OPTIONS;
   readonly analysedOptions = ANALYSED_OPTIONS;
+  readonly cachedOptions = CACHED_OPTIONS;
   readonly sentimentTone = sentimentTone;
   readonly humanise = humanise;
 
@@ -241,6 +249,8 @@ export class ConversationsPage implements OnInit {
   readonly issue = signal<IssueKind[]>([]);
   /** Whether the conversations have an assessment; `null` for either. */
   readonly analysed = signal<boolean | null>(null);
+  /** Whether the conversations have an answer served from the answer cache; `null` for either. */
+  readonly cached = signal<boolean | null>(null);
   /** Each list of conditions: its values, the options it offers, and its name on a chip. */
   private readonly lists = {
     feedback: { values: this.feedback, options: FEEDBACK_OPTIONS, name: 'Feedback' },
@@ -262,6 +272,10 @@ export class ConversationsPage implements OnInit {
     if (analysed !== null) {
       chips.push({ group: 'Sentiment', label: analysed ? 'Analysed' : 'Not analysed', remove: () => this.setAnalysed(null) });
     }
+    const cached = this.cached();
+    if (cached !== null) {
+      chips.push({ group: 'Cache', label: cached ? 'Served from cache' : 'Never from cache', remove: () => this.setCached(null) });
+    }
     return chips;
   });
   /** How many conditions the "More filters" panel holds, shown on its button. */
@@ -281,6 +295,7 @@ export class ConversationsPage implements OnInit {
       const before = this.queryOf();
       for (const [group, list] of Object.entries(this.lists)) list.values.set(parseListParam(params[group], list.options));
       this.analysed.set(parseAnalysedParam(params['analysed']));
+      this.cached.set(parseAnalysedParam(params['cached']));
       if (JSON.stringify(this.queryOf()) !== JSON.stringify(before)) this.load();
     });
 
@@ -375,6 +390,8 @@ export class ConversationsPage implements OnInit {
     if (this.issue().length) filters.issue = this.issue();
     const analysed = this.analysed();
     if (analysed !== null) filters.analysed = analysed;
+    const cached = this.cached();
+    if (cached !== null) filters.cached = cached;
     return filters;
   }
 
@@ -406,6 +423,12 @@ export class ConversationsPage implements OnInit {
     this.apply();
   }
 
+  /** Choose conversations with an answer served from the answer cache, without one, or either. */
+  setCached(value: boolean | null): void {
+    this.cached.set(value);
+    this.apply();
+  }
+
   /** Clear every condition of the panel. */
   clearMore(): void {
     this.resetMore();
@@ -415,6 +438,7 @@ export class ConversationsPage implements OnInit {
   private resetMore(): void {
     for (const list of Object.values(this.lists)) list.values.set([]);
     this.analysed.set(null);
+    this.cached.set(null);
   }
 
   /** Put the panel's conditions into the address, then reload the list. */
@@ -429,6 +453,8 @@ export class ConversationsPage implements OnInit {
     for (const [group, list] of Object.entries(this.lists)) query[group] = list.values().join(',') || null;
     const analysed = this.analysed();
     query['analysed'] = analysed === null ? null : String(analysed);
+    const cached = this.cached();
+    query['cached'] = cached === null ? null : String(cached);
     return query;
   }
 

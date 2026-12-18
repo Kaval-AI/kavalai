@@ -895,6 +895,7 @@ async def agents_get_sessions(
     outcome: list[analysis.Outcome] | None = Query(None),
     issue: list[analysis.IssueKind] | None = Query(None),
     analysed: bool | None = None,
+    cached: bool | None = None,
     limit: int = 50,
     offset: int = 0,
 ):
@@ -910,7 +911,8 @@ async def agents_get_sessions(
     assessments are in the backoffice database, so their session ids are
     passed to the project's query, and a filter matching more than
     ``analysis.MAX_FILTER_SESSIONS`` of them is refused. Each row carries its
-    ``assessment``, or ``None``.
+    ``assessment``, or ``None``. ``cached`` keeps the sessions with a run
+    served from the answer cache (``true``) or those without one (``false``).
     """
     assert_logged_in(request)
     project = await get_project_and_assert_access(request, project_id)
@@ -953,6 +955,7 @@ async def agents_get_sessions(
             feedback=feedback,
             session_ids=session_ids,
             exclude_session_ids=exclude_session_ids,
+            cached=cached,
             limit=limit,
             offset=offset,
         )

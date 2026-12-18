@@ -22,6 +22,10 @@ export interface Run {
   context: any | null;
   tasks_count: number;
   duration_seconds: number | null;
+  /** The output was served from the answer cache; the workflow did not run. */
+  cached: boolean;
+  /** The run that computed a served output, when it was recorded. */
+  cache_source_run_id: string | null;
   created_at: string;
   updated_at: string;
 }

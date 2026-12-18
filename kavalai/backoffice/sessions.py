@@ -79,6 +79,9 @@ class RunSummary(BaseModel):
     Exposes the run's input/output data, resolved context, the number of
     tasks it executed and how long it took (``None`` for a run still in
     progress or recorded before the runs table carried a duration).
+    ``cached`` marks a run whose output was served from the answer cache, and
+    ``cache_source_run_id`` the run that computed that output, when it was
+    recorded.
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -89,6 +92,8 @@ class RunSummary(BaseModel):
     context: Any | None
     tasks_count: int
     duration_seconds: float | None = None
+    cached: bool = False
+    cache_source_run_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -135,6 +140,7 @@ async def get_sessions_summary(
     feedback: list[str] | None = None,
     session_ids: list[UUID] | None = None,
     exclude_session_ids: list[UUID] | None = None,
+    cached: bool | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SessionsResponse:
@@ -145,8 +151,9 @@ async def get_sessions_summary(
     agent. ``search`` matches message content; ``external_id`` matches the
     session's caller-supplied key as a prefix. The two are separate because
     they answer different questions — "what did someone ask about" versus
-    "show me this exact conversation". ``feedback``, ``session_ids`` and
-    ``exclude_session_ids`` are those of :func:`summarise_sessions`.
+    "show me this exact conversation". ``feedback``, ``session_ids``,
+    ``exclude_session_ids`` and ``cached`` are those of
+    :func:`summarise_sessions`.
     """
     return await summarise_sessions(
         session,
@@ -158,6 +165,7 @@ async def get_sessions_summary(
         feedback=feedback,
         session_ids=session_ids,
         exclude_session_ids=exclude_session_ids,
+        cached=cached,
         limit=limit,
         offset=offset,
     )
@@ -194,6 +202,8 @@ async def get_session_details(
             Run.context,
             func.coalesce(tasks_count_sub.c.count, 0).label("tasks_count"),
             Run.duration_seconds,
+            Run.cached,
+            Run.cache_source_run_id,
             Run.created_at,
             Run.updated_at,
         )

@@ -143,6 +143,9 @@ describe('AgentService', () => {
     req.flush({ sessions: [], total_count: 0 });
     service.getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, { analysed: false }).subscribe();
     httpMock.expectOne('/api/agents/sessions/proj123?limit=50&offset=0&analysed=false').flush({ sessions: [], total_count: 0 });
+
+    service.getSessions('proj123', undefined, undefined, undefined, undefined, 50, 0, undefined, { cached: true }).subscribe();
+    httpMock.expectOne('/api/agents/sessions/proj123?limit=50&offset=0&cached=true').flush({ sessions: [], total_count: 0 });
   });
 
   it('should render a workflow to SVG text', () => {

@@ -195,6 +195,23 @@ describe('SessionDetailPage', () => {
     expect(outside.textContent).toContain('system');
   });
 
+  it('marks a run served from the answer cache and names the run that computed the answer', async () => {
+    agentService.getSessionDetails.and.returnValue(
+      of({
+        ...details,
+        runs: details.runs.map((run) =>
+          run.id === 'r2-0000000000' ? { ...run, cached: true, cache_source_run_id: 'source-run-0001' } : run
+        ),
+      })
+    );
+    await render();
+    const runs = all('run');
+    expect(query('run-cached', runs[0])).toBeNull();
+    expect(query('run-cache-source', runs[0])).toBeNull();
+    expect(query('run-cached', runs[1])!.textContent).toContain('Served from cache');
+    expect(query('run-cache-source', runs[1])!.textContent).toContain('source-r');
+  });
+
   it('shows the feedback on an answer under its run, and on the whole conversation above the runs', async () => {
     agentService.getSessionDetails.and.returnValue(
       of({

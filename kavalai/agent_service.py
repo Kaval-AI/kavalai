@@ -81,6 +81,8 @@ class SessionSummary(BaseModel):
 
     ``votes_up`` and ``votes_down`` count the session's feedback rows voting
     each way, ``feedback_count`` all of its feedback rows.
+    ``cached_runs_count`` is how many of its runs were served from the answer
+    cache.
     """
 
     session_id: UUID
@@ -88,6 +90,7 @@ class SessionSummary(BaseModel):
     agent_name: str
     external_id: str | None = None
     runs_count: int
+    cached_runs_count: int = 0
     tasks_count: int
     messages_count: int
     first_message: str | None
@@ -307,6 +310,7 @@ async def summarise_sessions(
     feedback: Optional[Sequence[str]] = None,
     session_ids: Optional[Sequence[UUID]] = None,
     exclude_session_ids: Optional[Sequence[UUID]] = None,
+    cached: Optional[bool] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SessionsResponse:
@@ -334,6 +338,8 @@ async def summarise_sessions(
         session_ids: Only these sessions — the ones another store selected,
             such as the backoffice's sentiment analysis.
         exclude_session_ids: Not these sessions.
+        cached: ``True`` for sessions with a run served from the answer
+            cache, ``False`` for sessions without one.
 
     ``None`` leaves a filter out; an empty ``feedback`` or ``session_ids``
     lists nothing.
@@ -348,6 +354,13 @@ async def summarise_sessions(
         filters.append(Session.id.in_(list(session_ids)))
     if exclude_session_ids:
         filters.append(Session.id.not_in(list(exclude_session_ids)))
+    if cached is not None:
+        served_from_cache = select(Run.session_id).where(Run.cached.is_(True))
+        filters.append(
+            Session.id.in_(served_from_cache)
+            if cached
+            else Session.id.not_in(served_from_cache)
+        )
     if agent_ids is not None:
         filters.append(Session.agent_id.in_(list(agent_ids)))
     if start:
@@ -377,7 +390,11 @@ async def summarise_sessions(
     total_count = (await db_session.execute(count_stmt)).scalar() or 0
 
     runs_count_sub = (
-        select(Run.session_id, func.count(Run.id).label("count"))
+        select(
+            Run.session_id,
+            func.count(Run.id).label("count"),
+            func.sum(case((Run.cached.is_(True), 1), else_=0)).label("cached"),
+        )
         .group_by(Run.session_id)
         .subquery()
     )
@@ -428,6 +445,7 @@ async def summarise_sessions(
             Agent.name.label("agent_name"),
             Session.external_id,
             func.coalesce(runs_count_sub.c.count, 0).label("runs_count"),
+            func.coalesce(runs_count_sub.c.cached, 0).label("cached_runs_count"),
             func.coalesce(tasks_count_sub.c.count, 0).label("tasks_count"),
             func.coalesce(messages_count_sub.c.count, 0).label("messages_count"),
             func.coalesce(errors_count_sub.c.count, 0).label("errors_count"),
@@ -461,6 +479,7 @@ async def summarise_sessions(
             agent_name=row.agent_name,
             external_id=row.external_id,
             runs_count=row.runs_count,
+            cached_runs_count=int(row.cached_runs_count),
             tasks_count=row.tasks_count,
             messages_count=row.messages_count,
             errors_count=row.errors_count,
@@ -1574,6 +1593,7 @@ class AgentService:
         feedback: Optional[Sequence[str]] = None,
         session_ids: Optional[Sequence[UUID]] = None,
         exclude_session_ids: Optional[Sequence[UUID]] = None,
+        cached: Optional[bool] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> SessionsResponse:
@@ -1595,6 +1615,7 @@ class AgentService:
                 feedback=feedback,
                 session_ids=session_ids,
                 exclude_session_ids=exclude_session_ids,
+                cached=cached,
                 limit=limit,
                 offset=offset,
             )

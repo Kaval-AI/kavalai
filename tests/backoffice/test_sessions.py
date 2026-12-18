@@ -470,6 +470,7 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
         feedback=["down"],
         session_ids=[agent_id],
         exclude_session_ids=[],
+        cached=True,
         limit=5,
         offset=10,
     )
@@ -487,6 +488,7 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
                 feedback=["down"],
                 session_ids=[agent_id],
                 exclude_session_ids=[],
+                cached=True,
                 limit=5,
                 offset=10,
             ),
@@ -502,6 +504,7 @@ async def test_get_sessions_summary_delegates_to_the_service_query(monkeypatch):
                 feedback=None,
                 session_ids=None,
                 exclude_session_ids=None,
+                cached=None,
                 limit=50,
                 offset=0,
             ),
@@ -540,3 +543,41 @@ async def test_session_details_carry_the_feedback_oldest_first(sessions_db):
         (None, 4, None),
     ]
     assert details.feedback[0].run_id == run.id
+
+
+@pytest.mark.asyncio
+async def test_runs_served_from_the_cache_are_marked_counted_and_filterable(
+    sessions_db,
+):
+    agent = Agent(id=uuid4(), name="Cache Agent")
+    computed, served = uuid4(), uuid4()
+    source_run = uuid4()
+    sessions_db.add(agent)
+    await sessions_db.commit()
+    sessions_db.add_all(
+        [
+            Session(id=computed, agent_id=agent.id),
+            Session(id=served, agent_id=agent.id),
+        ]
+    )
+    await sessions_db.commit()
+    sessions_db.add_all(
+        [
+            Run(id=source_run, session_id=computed),
+            Run(session_id=served, cached=True, cache_source_run_id=source_run),
+            Run(session_id=served),
+        ]
+    )
+    await sessions_db.commit()
+
+    everything = await get_sessions_summary(sessions_db, agent_id=agent.id)
+    with_hits = await get_sessions_summary(sessions_db, agent_id=agent.id, cached=True)
+    without = await get_sessions_summary(sessions_db, agent_id=agent.id, cached=False)
+    details = await get_session_details(sessions_db, served)
+
+    counts = {s.session_id: s.cached_runs_count for s in everything["sessions"]}
+    assert counts == {computed: 0, served: 1}
+    assert [s.session_id for s in with_hits["sessions"]] == [served]
+    assert [s.session_id for s in without["sessions"]] == [computed]
+    marks = sorted((run.cached, run.cache_source_run_id) for run in details.runs)
+    assert marks == [(False, None), (True, source_run)]

@@ -17,7 +17,7 @@ limitations under the License.
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from kavalai.db import Agent, ChatMessage, ModelCallStat, Run, Session, Task
 
@@ -144,6 +144,9 @@ async def get_daily_stats(
                 select(
                     func.date(model.created_at).label("date"),
                     func.count(model.id).label("count"),
+                    func.sum(case((model.cached.is_(True), 1), else_=0)).label(
+                        "cached"
+                    ),
                     Agent.name.label("agent_name"),
                     func.sum(
                         func.coalesce(
@@ -192,6 +195,7 @@ async def get_daily_stats(
             for row in result.all():
                 runs_by_agent.setdefault(row.agent_name, {})[_day(row.date)] = {
                     "count": row.count,
+                    "cached": int(row.cached or 0),
                     "duration_seconds": float(row.duration_seconds or 0),
                 }
             return runs_by_agent
@@ -255,6 +259,7 @@ async def get_daily_stats(
                 d,
                 {
                     "count": 0,
+                    "cached": 0,
                     "duration_seconds": 0.0,
                 },
             )

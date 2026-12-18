@@ -20,6 +20,8 @@ import { ChartBar, ChartSeries } from '../ui';
 export interface StatsDay {
   date: string;
   count: number;
+  /** Of a day's runs, how many were served from the answer cache. */
+  cached?: number;
   /** The day's total, not an average. */
   duration_seconds?: number | null;
   prompt_tokens?: number | null;

@@ -25,7 +25,7 @@ import { Agent } from '../../models/agent';
 import { makeAssessment, makeSession, settle, signedInAs } from '../../../testing';
 
 /** The address with none of the panel's conditions. */
-const NO_QUERY = { feedback: null, sentiment: null, outcome: null, issue: null, analysed: null };
+const NO_QUERY = { feedback: null, sentiment: null, outcome: null, issue: null, analysed: null, cached: null };
 
 describe('ConversationsPage', () => {
   let fixture: ComponentFixture<ConversationsPage>;
@@ -630,6 +630,32 @@ describe('ConversationsPage', () => {
       expect(query('error')!.textContent).toContain('narrow the dates');
     });
 
+    it('narrows the list to conversations served from the answer cache, or never', async () => {
+      await render();
+      await open();
+      tick('cached-yes');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ cached: true });
+      expect(navigate.calls.mostRecent().args[1]!.queryParams).toEqual({ ...NO_QUERY, cached: 'true' });
+      expect(chips()).toEqual(['Cache Served from cache']);
+
+      tick('cached-no');
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({ cached: false });
+      expect(chips()).toEqual(['Cache Never from cache']);
+
+      query<HTMLButtonElement>('remove-filter')!.click();
+      await settle(fixture);
+      expect(lastCall().filters).toEqual({});
+      expect(query<HTMLInputElement>('cached-any')!.checked).toBeTrue();
+    });
+
+    it('reads the cache filter from the address', async () => {
+      queryParams.next({ cached: 'true' });
+      await render();
+      expect(lastCall().filters).toEqual({ cached: true });
+    });
+
     it('reads list and analysed values, dropping what it does not know', () => {
       expect(parseListParam('mixed, negative,x', SENTIMENT_OPTIONS)).toEqual(['negative', 'mixed']);
       expect(parseAnalysedParam('true')).toBeTrue();
@@ -637,6 +663,17 @@ describe('ConversationsPage', () => {
       expect(parseAnalysedParam('yes')).toBeNull();
       expect(parseAnalysedParam(undefined)).toBeNull();
     });
+  });
+
+  it('shows how many runs of a session were served from the answer cache', async () => {
+    agentService.getSessions.and.returnValue(
+      page([makeSession({ session_id: 's1', runs_count: 3, cached_runs_count: 2 }), makeSession({ session_id: 's2' })])
+    );
+    await render();
+    const marks = all('cached-runs');
+    expect(marks.length).toBe(1);
+    expect(marks[0].textContent!.trim()).toBe('2');
+    expect(marks[0].getAttribute('title')).toBe('2 served from the answer cache');
   });
 
   it('shows the sentiment of each analysed session, its outcome in the title, or a dash', async () => {

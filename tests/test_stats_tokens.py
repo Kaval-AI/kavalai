@@ -161,6 +161,11 @@ async def test_daily_stats_count_the_days_on_sqlite(tmp_path):
         await insert(db, Run, {"session_id": session.id, "duration_seconds": 2.5})
         await insert(
             db,
+            Run,
+            {"session_id": session.id, "duration_seconds": 0.5, "cached": True},
+        )
+        await insert(
+            db,
             ModelCallStat,
             {
                 "agent_id": agent.id,
@@ -177,8 +182,10 @@ async def test_daily_stats_count_the_days_on_sqlite(tmp_path):
     assert daily["sessions"][-1] == {"date": today, "count": 1}
     assert daily["runs"]["LiteBot"][-1] == {
         "date": today,
-        "count": 1,
-        "duration_seconds": 2.5,
+        "count": 2,
+        "cached": 1,
+        "duration_seconds": 3.0,
     }
+    assert daily["runs"]["LiteBot"][0]["cached"] == 0
     assert daily["llm"]["gpt-4"][-1]["date"] == today
     assert daily["llm"]["gpt-4"][-1]["prompt_tokens"] == 100

@@ -32,6 +32,14 @@
     <a empty-actions uiButton [routerLink]="backLink()">Open the conversation</a>
   </ui-empty-state>
 } @else {
+  @if (run()?.cached) {
+    <ui-alert tone="info" data-testid="run-cached">
+      The answer was served from the answer cache; the workflow did not run.
+      @if (run()?.cache_source_run_id; as source) {
+        It was computed by run <code data-testid="run-cache-source">{{ source }}</code>.
+      }
+    </ui-alert>
+  }
   <ui-stats class="run-stats" data-testid="run-stats">
     <ui-stat label="Duration" hint="wall-clock time">{{ formatDuration(run()?.duration_seconds) }}</ui-stat>
     <ui-stat label="Steps" [hint]="failedTasks() ? failedTasks() + ' failed' : ''">{{ tasks().length }}</ui-stat>

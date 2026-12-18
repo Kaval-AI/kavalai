@@ -115,6 +115,16 @@
           {{ block.errors }} {{ block.errors === 1 ? 'error' : 'errors' }}
         </ui-badge>
       }
+      @if (block.run.cached) {
+        <ui-badge
+          card-actions
+          tone="info"
+          data-testid="run-cached"
+          title="The answer was served from the answer cache; the workflow did not run."
+        >
+          Served from cache
+        </ui-badge>
+      }
 
       <div class="run-meta">
         <div class="run-info">
@@ -123,6 +133,12 @@
             <ui-copy-button [text]="block.run.id" label="run id" />
           </ui-info>
           <ui-info label="Started">{{ block.run.created_at | date: 'medium' }}</ui-info>
+          @if (block.run.cache_source_run_id; as source) {
+            <ui-info label="Computed by run" mono data-testid="run-cache-source">
+              <span [title]="source">{{ source.slice(0, 8) }}</span>
+              <ui-copy-button [text]="source" label="source run id" />
+            </ui-info>
+          }
           @if (block.steps.length > 0) {
             <ui-info label="Steps" mono data-testid="run-steps">{{ block.steps.join(' → ') }}</ui-info>
           }

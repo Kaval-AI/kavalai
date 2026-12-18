@@ -107,6 +107,23 @@ describe('RunTasksPage', () => {
     expect(query<HTMLAnchorElement>('run-model-calls-link')!.getAttribute('href')).toBe('/llm-call-stats?run_id=r1');
   });
 
+  it('says when the run was served from the answer cache, and by which run it was computed', async () => {
+    await render();
+    expect(query('run-cached')).toBeNull();
+
+    agentService.getSessionDetails.and.returnValue(
+      of(details({ runs: [makeRun({ id: 'r1', cached: true, cache_source_run_id: 'source-run-0001' })] })),
+    );
+    await render();
+    expect(query('run-cached')!.textContent).toContain('served from the answer cache');
+    expect(query('run-cache-source')!.textContent).toBe('source-run-0001');
+
+    agentService.getSessionDetails.and.returnValue(of(details({ runs: [makeRun({ id: 'r1', cached: true })] })));
+    await render();
+    expect(query('run-cached')).not.toBeNull();
+    expect(query('run-cache-source')).toBeNull();
+  });
+
   it('shows a spinner while the run loads', async () => {
     agentService.getSessionDetails.and.returnValue(NEVER);
     agentService.getLLMCallStats.and.returnValue(NEVER);

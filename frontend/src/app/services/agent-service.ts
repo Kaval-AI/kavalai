@@ -125,6 +125,9 @@ export class AgentService {
     if (filters.analysed !== undefined) {
       url += `&analysed=${filters.analysed}`;
     }
+    if (filters.cached !== undefined) {
+      url += `&cached=${filters.cached}`;
+    }
     return this.http.get<any>(url);
   }
 
