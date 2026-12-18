@@ -28,6 +28,9 @@ each other.
      - ``prompt_cache`` in ``llm_kwargs``. Some providers also cache without
        being asked.
 
+:doc:`../tutorials/caching` turns both on in three short steps; this guide
+covers every option and the reasons behind them.
+
 The answer cache
 ----------------
 
@@ -218,8 +221,18 @@ user was answered is never served to another. ``cache_scope=GLOBAL_SCOPE``
 shares the entries between every caller of the agent. A run with neither an
 ``external_id`` nor a ``cache_scope`` is refused rather than given the global
 scope, because sharing answers between callers by accident is the failure
-with the worst consequence. ``GLOBAL_SCOPE`` is an object, not a reserved
-string, so no ``external_id`` can name it.
+with the worst consequence.
+
+``GLOBAL_SCOPE`` is an object, not a reserved string, so no ``external_id``
+can name it. Nor is it ``None``, which is the default of ``cache_scope`` and
+the value a missing identifier most often produces —
+``cache_scope=user.get("id")`` for a request without a user. Were ``None``
+the global scope, that request would read and write every caller's answers;
+as it is, it falls back to the run's ``external_id`` or is refused. Inside a
+store the global scope is recorded as ``None`` (a ``NULL`` ``scope``), since
+by then the choice has been made and checked. Over HTTP, where ``null`` and
+a missing field mean the same, a request asks for it with
+``"cache_global": true``.
 
 Two inputs match when they are equal as data; the cache does not judge whether
 two differently worded questions mean the same. ``cache_key`` replaces the

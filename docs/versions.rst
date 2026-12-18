@@ -130,7 +130,8 @@ Added
   ``cache_controls=True``; ``KAVALAI_AGENT_ANSWER_CACHE``,
   ``KAVALAI_AGENT_CACHE_TTL_SECONDS`` and ``KAVALAI_AGENT_CACHE_CONTROLS``
   configure the bundled one. The backoffice marks a served run **Served from
-  cache** and filters conversations by it. See :doc:`guides/caching`.
+  cache** and filters conversations by it. See :doc:`tutorials/caching` and
+  :doc:`guides/caching`.
 * **Prompt caching has one setting.** ``prompt_cache`` on
   :class:`~kavalai.LlmClientParameters` — ``short``, ``long`` or ``none`` —
   is set like ``reasoning_effort``: in a node's or a graph's ``llm_kwargs``,
