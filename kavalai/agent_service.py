@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -16,7 +14,7 @@ limitations under the License.
 
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, TypedDict
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel
 from sqlalchemy import (
@@ -33,9 +31,11 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 from kavalai.db import (
+    CachedAnswerRow,
     Agent,
     ChatMessage,
     Feedback,
@@ -47,6 +47,7 @@ from kavalai.db import (
     json_array_length,
     json_typeof,
 )
+from kavalai.answer_cache import CachedAnswer
 from kavalai.feedback import (
     FeedbackAttachmentInfo,
     FeedbackDay,
@@ -79,6 +80,8 @@ class SessionSummary(BaseModel):
 
     ``votes_up`` and ``votes_down`` count the session's feedback rows voting
     each way, ``feedback_count`` all of its feedback rows.
+    ``cached_runs_count`` is how many of its runs were served from the answer
+    cache.
     """
 
     session_id: UUID
@@ -86,6 +89,7 @@ class SessionSummary(BaseModel):
     agent_name: str
     external_id: str | None = None
     runs_count: int
+    cached_runs_count: int = 0
     tasks_count: int
     messages_count: int
     first_message: str | None
@@ -113,6 +117,7 @@ class ModelCallTotals(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_prompt_tokens: int = 0
+    cache_write_prompt_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
     average_seconds: float | None = None
@@ -194,8 +199,23 @@ def _model_call_filters(
     return filters
 
 
+_SUMMED_TOKEN_COUNTS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_prompt_tokens",
+    "cache_write_prompt_tokens",
+    "reasoning_tokens",
+    "total_tokens",
+)
+
+
 def _model_call_sums() -> list[Any]:
-    """The aggregate columns of a :class:`ModelCallTotals`, in its order."""
+    """The aggregate columns of a :class:`ModelCallTotals`.
+
+    The call count and the failures come first, then one sum per name in
+    ``_SUMMED_TOKEN_COUNTS``, then the average duration; :func:`_totals` reads
+    a row back in the same order.
+    """
     failed = case(
         (
             ModelCallStat.response_code.is_not(None)
@@ -210,27 +230,44 @@ def _model_call_sums() -> list[Any]:
     return [
         func.count(ModelCallStat.id),
         func.coalesce(func.sum(failed), 0),
-        func.coalesce(func.sum(ModelCallStat.prompt_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.completion_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.cached_prompt_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.reasoning_tokens), 0),
-        func.coalesce(func.sum(ModelCallStat.total_tokens), 0),
+        *[
+            func.coalesce(func.sum(getattr(ModelCallStat, name)), 0)
+            for name in _SUMMED_TOKEN_COUNTS
+        ],
         func.avg(ModelCallStat.duration_seconds),
     ]
 
 
 def _totals(row: Any) -> Dict[str, Any]:
-    calls, errors, prompt, completion, cached, reasoning, total, average = row
+    calls, errors, *sums, average = row
     return {
         "calls": int(calls),
         "errors": int(errors),
-        "prompt_tokens": int(prompt),
-        "completion_tokens": int(completion),
-        "cached_prompt_tokens": int(cached),
-        "reasoning_tokens": int(reasoning),
-        "total_tokens": int(total),
+        **{name: int(value) for name, value in zip(_SUMMED_TOKEN_COUNTS, sums)},
         "average_seconds": float(average) if average is not None else None,
     }
+
+
+HISTORY_WINDOW_STEPS = 5
+
+
+def history_window_size(total: int, limit: int) -> int:
+    """How many of a session's ``total`` messages its history window holds.
+
+    A session within ``limit`` is kept whole. A longer one is not cut to its
+    newest ``limit`` messages, because that window would start one message
+    later on every turn, and a provider's prompt cache reuses a conversation
+    only while it still begins with the same messages. The oldest messages
+    are dropped a step at a time instead — a step being ``limit`` divided by
+    ``HISTORY_WINDOW_STEPS`` — so the window keeps its first message for a
+    step's worth of turns and holds between four fifths of ``limit`` and all
+    of it. A ``limit`` below ``HISTORY_WINDOW_STEPS`` has a step of one
+    message, which is the plain newest-``limit`` window.
+    """
+    step = max(1, limit // HISTORY_WINDOW_STEPS)
+    surplus = max(0, total - limit)
+    dropped = -(-surplus // step) * step
+    return total - dropped
 
 
 def _orm_stat(stats: Any) -> ModelCallStat:
@@ -253,6 +290,7 @@ def _orm_stat(stats: Any) -> ModelCallStat:
         completion_tokens=stats.completion_tokens,
         total_tokens=stats.total_tokens,
         cached_prompt_tokens=stats.cached_prompt_tokens,
+        cache_write_prompt_tokens=stats.cache_write_prompt_tokens,
         reasoning_tokens=stats.reasoning_tokens,
         batch_size=stats.batch_size,
         duration_seconds=stats.duration_seconds,
@@ -271,6 +309,7 @@ async def summarise_sessions(
     feedback: Optional[Sequence[str]] = None,
     session_ids: Optional[Sequence[UUID]] = None,
     exclude_session_ids: Optional[Sequence[UUID]] = None,
+    cached: Optional[bool] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> SessionsResponse:
@@ -298,6 +337,8 @@ async def summarise_sessions(
         session_ids: Only these sessions — the ones another store selected,
             such as the backoffice's sentiment analysis.
         exclude_session_ids: Not these sessions.
+        cached: ``True`` for sessions with a run served from the answer
+            cache, ``False`` for sessions without one.
 
     ``None`` leaves a filter out; an empty ``feedback`` or ``session_ids``
     lists nothing.
@@ -312,6 +353,13 @@ async def summarise_sessions(
         filters.append(Session.id.in_(list(session_ids)))
     if exclude_session_ids:
         filters.append(Session.id.not_in(list(exclude_session_ids)))
+    if cached is not None:
+        served_from_cache = select(Run.session_id).where(Run.cached.is_(True))
+        filters.append(
+            Session.id.in_(served_from_cache)
+            if cached
+            else Session.id.not_in(served_from_cache)
+        )
     if agent_ids is not None:
         filters.append(Session.agent_id.in_(list(agent_ids)))
     if start:
@@ -341,7 +389,11 @@ async def summarise_sessions(
     total_count = (await db_session.execute(count_stmt)).scalar() or 0
 
     runs_count_sub = (
-        select(Run.session_id, func.count(Run.id).label("count"))
+        select(
+            Run.session_id,
+            func.count(Run.id).label("count"),
+            func.sum(case((Run.cached.is_(True), 1), else_=0)).label("cached"),
+        )
         .group_by(Run.session_id)
         .subquery()
     )
@@ -392,6 +444,7 @@ async def summarise_sessions(
             Agent.name.label("agent_name"),
             Session.external_id,
             func.coalesce(runs_count_sub.c.count, 0).label("runs_count"),
+            func.coalesce(runs_count_sub.c.cached, 0).label("cached_runs_count"),
             func.coalesce(tasks_count_sub.c.count, 0).label("tasks_count"),
             func.coalesce(messages_count_sub.c.count, 0).label("messages_count"),
             func.coalesce(errors_count_sub.c.count, 0).label("errors_count"),
@@ -425,6 +478,7 @@ async def summarise_sessions(
             agent_name=row.agent_name,
             external_id=row.external_id,
             runs_count=row.runs_count,
+            cached_runs_count=int(row.cached_runs_count),
             tasks_count=row.tasks_count,
             messages_count=row.messages_count,
             errors_count=row.errors_count,
@@ -895,6 +949,24 @@ def _update_agent(
     return changed
 
 
+def _utc(moment: datetime) -> datetime:
+    """``moment`` as an aware time; SQLite hands back naive UTC values."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _cached_answer(row: CachedAnswerRow) -> CachedAnswer:
+    return CachedAnswer(
+        output_data=row.output_data,
+        input_data=row.input_data,
+        agent_name=row.agent_name,
+        scope=row.scope,
+        fingerprint=row.fingerprint,
+        source_run_id=row.source_run_id,
+        created_at=_utc(row.created_at),
+        expires_at=_utc(row.expires_at),
+    )
+
+
 class AgentService:
     """Database operations for the agent runtime.
 
@@ -1077,12 +1149,16 @@ class AgentService:
         output_data: Optional[Dict] = None,
         context: Optional[Dict] = None,
         duration_seconds: Optional[float] = None,
+        cached: Optional[bool] = None,
+        cache_source_run_id: Optional[UUID] = None,
     ) -> Run:
         """Updates an existing run with its output, context and/or duration.
 
         Each argument left ``None`` keeps the stored value, so the engine can
         record the output at the end node and the duration in the same call,
         while a failure recording carries the context and duration only.
+        ``cached`` and ``cache_source_run_id`` mark a run whose output was
+        served from the answer cache.
         """
         async with self.session_maker() as session:
             stmt = select(Run).where(Run.id == run_id)
@@ -1096,9 +1172,110 @@ class AgentService:
                 run.context = to_plain(context)
             if duration_seconds is not None:
                 run.duration_seconds = duration_seconds
+            if cached is not None:
+                run.cached = cached
+            if cache_source_run_id is not None:
+                run.cache_source_run_id = cache_source_run_id
             await session.commit()
             await session.refresh(run)
             return run
+
+    async def get_cached_answer(self, key: str) -> Optional[CachedAnswer]:
+        """The answer-cache entry stored under ``key``, expired or not."""
+        async with self.session_maker() as session:
+            row = (
+                await session.execute(
+                    select(CachedAnswerRow).where(CachedAnswerRow.key == key)
+                )
+            ).scalar_one_or_none()
+            return _cached_answer(row) if row else None
+
+    async def set_cached_answer(self, key: str, entry: CachedAnswer) -> None:
+        """Store ``entry`` under ``key``, replacing the entry there.
+
+        One ``INSERT … ON CONFLICT (key) DO UPDATE``, which PostgreSQL and
+        SQLite each apply atomically: runs that store the same answer at once
+        all succeed, and the last to commit is the one kept. A delete followed
+        by an insert would let two writers both find nothing to delete, and
+        the later insert would fail on the unique key.
+        """
+        values = {
+            "key": key,
+            "agent_name": entry.agent_name,
+            "scope": entry.scope,
+            "fingerprint": entry.fingerprint,
+            "input_data": to_plain(entry.input_data),
+            "output_data": to_plain(entry.output_data),
+            "source_run_id": entry.source_run_id,
+            "created_at": entry.created_at,
+            "expires_at": entry.expires_at,
+        }
+        async with self.session_maker() as session:
+            dialect = session.get_bind().dialect.name
+            insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+            statement = insert(CachedAnswerRow).values(id=uuid4(), **values)
+            await session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[CachedAnswerRow.key],
+                    set_={
+                        name: statement.excluded[name]
+                        for name in values
+                        if name != "key"
+                    },
+                )
+            )
+            await session.commit()
+
+    async def delete_cached_answer(self, key: str) -> None:
+        """Remove the answer-cache entry under ``key``, if there is one."""
+        await self._delete_cached_answers(CachedAnswerRow.key == key)
+
+    async def delete_cached_answers(self, agent_name: str, scope: Optional[str]) -> int:
+        """Remove an agent's cached answers of one scope and return how many.
+
+        ``scope`` is an ``external_id``, or ``None`` for the global scope. This
+        is the statement an erasure request for one user needs.
+        """
+        in_scope = (
+            CachedAnswerRow.scope.is_(None)
+            if scope is None
+            else CachedAnswerRow.scope == scope
+        )
+        return await self._delete_cached_answers(
+            CachedAnswerRow.agent_name == agent_name, in_scope
+        )
+
+    async def purge_cached_answers(self, before: Optional[datetime] = None) -> int:
+        """Remove the cached answers that expired by ``before`` (default: now).
+
+        Expired entries are never served, so this only reclaims space. It is
+        not part of :meth:`purge_sessions`: an entry's lifetime is its own.
+        """
+        before = before or datetime.now(timezone.utc)
+        return await self._delete_cached_answers(CachedAnswerRow.expires_at <= before)
+
+    async def _delete_cached_answers(self, *conditions: Any) -> int:
+        async with self.session_maker() as session:
+            result = await session.execute(delete(CachedAnswerRow).where(*conditions))
+            await session.commit()
+            return result.rowcount
+
+    async def list_cached_answers(
+        self, agent_name: Optional[str] = None, *, limit: int = 100, offset: int = 0
+    ) -> list[tuple[str, CachedAnswer]]:
+        """Cached answers as ``(key, entry)`` pairs, the newest first.
+
+        Expired entries that have not been purged are included; an entry says
+        when it expires.
+        """
+        stmt = select(CachedAnswerRow).order_by(
+            CachedAnswerRow.created_at.desc(), CachedAnswerRow.id
+        )
+        if agent_name is not None:
+            stmt = stmt.where(CachedAnswerRow.agent_name == agent_name)
+        async with self.session_maker() as session:
+            rows = (await session.execute(stmt.limit(limit).offset(offset))).scalars()
+            return [(row.key, _cached_answer(row)) for row in rows]
 
     async def get_history_value(self, session_id: UUID, key: str) -> Optional[Any]:
         """
@@ -1159,7 +1336,9 @@ class AgentService:
         """The most recent messages of a session, ordered oldest to newest.
 
         Args:
-            limit: At most this many messages.
+            limit: At most this many messages. A session with more is cut in
+                steps, not one message per turn; see
+                :func:`history_window_size`.
             max_chars: At most this many characters of content. Whole messages
                 are dropped from the oldest end until the rest fits; a message
                 is never cut, and one that does not fit ends the window.
@@ -1169,19 +1348,24 @@ class AgentService:
                 current run and gets the earlier turns only; ``limit`` and
                 ``max_chars`` then measure those turns alone.
         """
-        stmt = (
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at.desc())
-            .limit(limit)
-        )
+        in_window = [ChatMessage.session_id == session_id]
         if exclude_run_id is not None:
-            stmt = stmt.where(
+            in_window.append(
                 or_(ChatMessage.run_id.is_(None), ChatMessage.run_id != exclude_run_id)
             )
         async with self.session_maker() as session:
-            result = await session.execute(stmt)
+            result = await session.execute(
+                select(ChatMessage)
+                .where(*in_window)
+                .order_by(ChatMessage.created_at.desc())
+                .limit(limit)
+            )
             newest_first = list(result.scalars().all())
+            if limit and len(newest_first) == limit:
+                total = await session.scalar(
+                    select(func.count()).select_from(ChatMessage).where(*in_window)
+                )
+                newest_first = newest_first[: history_window_size(total, limit)]
 
         if max_chars is not None:
             kept, used = [], 0
@@ -1411,6 +1595,7 @@ class AgentService:
         feedback: Optional[Sequence[str]] = None,
         session_ids: Optional[Sequence[UUID]] = None,
         exclude_session_ids: Optional[Sequence[UUID]] = None,
+        cached: Optional[bool] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> SessionsResponse:
@@ -1432,6 +1617,7 @@ class AgentService:
                 feedback=feedback,
                 session_ids=session_ids,
                 exclude_session_ids=exclude_session_ids,
+                cached=cached,
                 limit=limit,
                 offset=offset,
             )

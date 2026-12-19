@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -73,6 +71,7 @@ TOKEN_TYPE = "gen_ai.token.type"
 USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
 USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
 USAGE_CACHE_READ_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+USAGE_CACHE_CREATION_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
 USAGE_REASONING_TOKENS = "gen_ai.usage.reasoning.output_tokens"
 ERROR_TYPE = "error.type"
 HTTP_STATUS_CODE = "http.response.status_code"
@@ -378,6 +377,7 @@ class OtelTelemetry(Telemetry, ModelStatsReceiver):
             USAGE_INPUT_TOKENS: input_tokens,
             USAGE_OUTPUT_TOKENS: stats.completion_tokens,
             USAGE_CACHE_READ_TOKENS: stats.cached_prompt_tokens,
+            USAGE_CACHE_CREATION_TOKENS: stats.cache_write_prompt_tokens,
             USAGE_REASONING_TOKENS: stats.reasoning_tokens,
             BATCH_SIZE: stats.batch_size,
             HTTP_STATUS_CODE: stats.response_code,

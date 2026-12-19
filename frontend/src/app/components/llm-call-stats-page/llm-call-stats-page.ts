@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -56,7 +54,7 @@ import {
   fillDays,
 } from '../../ui';
 import { JsonTreeComponent } from '../json-tree/json-tree';
-import { formatDuration, shortId } from '../../core/format';
+import { cacheHint, formatDuration, shortId } from '../../core/format';
 import { ChatLine, parsePayload, requestMessages, responseText } from './call-text';
 
 /** The query parameters that narrow the list, in the order their chips are shown. */
@@ -205,6 +203,7 @@ export class LlmCallStatsPage implements OnInit {
     return !!(f.search || f.from || f.to);
   });
 
+  readonly cacheHint = cacheHint;
   readonly formatDuration = formatDuration;
   readonly shortId = shortId;
 

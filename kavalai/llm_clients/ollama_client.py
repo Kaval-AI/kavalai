@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -16,7 +14,7 @@ limitations under the License.
 
 import os
 import time
-from typing import Optional, Type
+from typing import Any, Optional, Type
 
 import ollama
 from pydantic import BaseModel
@@ -60,20 +58,10 @@ class OllamaClient(BaseLlmClient):
         self.timeout = self.timeout_seconds
         self.client = ollama.AsyncClient(host=self.host, timeout=self.timeout)
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Ollama API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> dict[str, Any]:
+        """The chat request for one call."""
         messages = [
             {"role": msg.role, "content": msg.content}
             for msg in ensure_user_turn(chat_history.messages)
@@ -107,9 +95,25 @@ class OllamaClient(BaseLlmClient):
             # `format="json"` only asks for *some* valid JSON, which small
             # models happily satisfy with an object of the wrong shape.
             call_kwargs["format"] = response_model.model_json_schema()
+        return call_kwargs
 
-        prompt_tokens = 0
-        completion_tokens = 0
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Ollama API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
+
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
         done_reason = None
         full_response = ""
 
@@ -122,8 +126,7 @@ class OllamaClient(BaseLlmClient):
                 await value_streamer.stream_partial(delta)
 
             if chunk.get("done"):
-                prompt_tokens = chunk.get("prompt_eval_count", 0)
-                completion_tokens = chunk.get("eval_count", 0)
+                usage = usage_counts(chunk)
                 done_reason = chunk.get("done_reason")
 
         if done_reason == "length":
@@ -131,8 +134,7 @@ class OllamaClient(BaseLlmClient):
                 done_reason,
                 full_response,
                 request_data=call_kwargs,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+                **usage,
             )
 
         await value_streamer.stream_complete()
@@ -140,6 +142,13 @@ class OllamaClient(BaseLlmClient):
             request_data=call_kwargs,
             response_data=full_response,
             started=start_time,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+            **usage,
         )
+
+
+def usage_counts(chunk: Any) -> dict[str, Any]:
+    """The token counts of a final chat chunk, named as a model call stat."""
+    return {
+        "prompt_tokens": chunk.get("prompt_eval_count", 0),
+        "completion_tokens": chunk.get("eval_count", 0),
+    }

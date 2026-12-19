@@ -11,7 +11,7 @@ type. This file is the exhaustive list; the skill body covers the rules.
 | `description` | no | Shown in the backoffice. |
 | `version` | no | Schema version. Defaults to `"2.0"`. |
 | `llm_model` | no | Default `provider/model` for every `llm` and `agent` node. Falls back to the engine's `default_llm_model` (`KAVALAI_DEFAULT_LLM_MODEL` under `python -m kavalai.server`). |
-| `llm_kwargs` | no | Defaults merged into `LlmClientParameters` (`temperature`, `top_p`, `reasoning_effort`, `max_output_tokens`, `timeout_seconds`, …). Nodes may override individual keys. **An unknown key fails the load** — the output cap is `max_output_tokens`, never `max_tokens`. |
+| `llm_kwargs` | no | Defaults merged into `LlmClientParameters` (`temperature`, `top_p`, `reasoning_effort`, `prompt_cache` — `short` / `long` / `none` —, `max_output_tokens`, `timeout_seconds`, …). Nodes may override individual keys. **An unknown key fails the load** — the output cap is `max_output_tokens`, never `max_tokens`. |
 | `rag_service` | no | Default RAG service **name** for `rag_query` nodes. Falls back to `"default"`. |
 | `rag_collection` | no | Default collection for `rag_query` nodes. |
 | `data_types` | yes | JSON-schema fragments compiled into Pydantic models. |
@@ -51,7 +51,7 @@ validated result stored under `output`.
 | `output` | Data type / context variable the result is written to. Required. |
 | `next` | Node to run afterwards. Required. |
 | `use_history` | Replay the session's chat history into the call. **Default `true`** — this is what gives a chatbot memory across turns. |
-| `history_limit` | Most recent messages sent, the current one included. Default `50`; `0` sends none. |
+| `history_limit` | Most recent messages sent, the current one included. Default `50`; `0` sends none. A longer session is cut a fifth of the limit at a time, so 80–100 % of the limit is sent. |
 | `history_max_chars` | Character ceiling on those messages; whole messages are dropped from the oldest end. Default: none. |
 | `llm_model` | Overrides the workflow default for this node. |
 | `llm_kwargs` | Per-node sampling/reliability overrides. `max_output_tokens` caps the output; reaching it raises `OutputTruncatedError`, never a partial answer. |

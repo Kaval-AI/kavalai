@@ -107,6 +107,13 @@ sent, so the provider's default applies.
 On reasoning models the cap covers the reasoning tokens as well as the answer,
 so a small cap can be spent before any visible text is produced.
 
+``prompt_cache`` follows the same rule. The Anthropic client sends it as
+``cache_control`` on the system message and on the message before the last,
+the OpenAI client as ``prompt_cache_options.ttl`` (with ``prompt_cache_key``
+when one is set), and the other clients send nothing, since their providers
+cache without a parameter or not at all. :doc:`../guides/caching` has the
+values and their lifetimes.
+
 A call that reaches the cap raises
 :class:`~kavalai.llm_clients.base_client.OutputTruncatedError` instead of
 returning what was generated. For structured output that text is JSON cut off
@@ -369,6 +376,55 @@ implemented: a second layout would double both the conformance suite every
 backend runs and the upgrade paths between collection schema versions, and
 the deployments Kaval.AI serves are below that threshold. The decision is to be
 revisited when one reaches it.
+
+Answer-cache stores
+-------------------
+
+The stores of the answer cache (:doc:`../guides/caching`) have a registry of
+the same kind. It exists for the agent server, which selects its store from
+``KAVALAI_AGENT_ANSWER_CACHE``; code that builds its own engine passes a store
+object as ``WorkflowEngine(answer_cache=…)`` and needs no registration.
+
+.. code-block:: python
+
+   from kavalai.llm_clients.registry import (
+       make_answer_cache,
+       registered_answer_caches,
+   )
+
+   print(registered_answer_caches())
+   store = make_answer_cache("memory", max_entries=100)
+   print(type(store).__name__, store.max_entries)
+
+.. code-block:: text
+
+   ['memory']
+   MemoryAnswerCache 100
+
+``memory`` is :class:`~kavalai.answer_cache.MemoryAnswerCache`. The store in
+the agent database is not a registration: an engine without a store builds it
+over its own ``AgentService``, which is why leaving
+``KAVALAI_AGENT_ANSWER_CACHE`` unset selects it.
+
+:func:`~kavalai.llm_clients.registry.register_answer_cache` adds a store under
+a name, and a specification may be that name or a URI whose scheme is the
+name, in which case the store receives the whole URI as ``uri=``:
+
+.. code-block:: python
+
+   from kavalai import register_answer_cache
+
+   register_answer_cache("redis", "mycorp.caching.RedisAnswerCache")
+
+A server started with ``KAVALAI_AGENT_ANSWER_CACHE=redis://cache:6379/0`` then
+builds ``RedisAnswerCache(uri="redis://cache:6379/0")``. A scheme nothing is
+registered under fails when the server starts:
+
+.. code-block:: text
+
+   RegistryError: Unsupported answer cache 'redis': tried 'redis'.
+   Registered: memory. Add your own with register_answer_cache(), which
+   must run before the workflow is loaded.
 
 Which names are registered right now
 ------------------------------------

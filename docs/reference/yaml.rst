@@ -53,7 +53,8 @@ Top level
      - no
      - Default sampling/reliability options merged into
        :class:`~kavalai.LlmClientParameters` (``temperature``, ``top_p``,
-       ``reasoning_effort``, ``max_output_tokens``, ``timeout_seconds``, …).
+       ``reasoning_effort``, ``prompt_cache``, ``max_output_tokens``,
+       ``timeout_seconds``, …).
        Nodes may override individual keys. A key that is not a field of
        ``LlmClientParameters`` fails the load — an output cap spelled
        ``max_tokens`` would otherwise load, look set, and do nothing.
@@ -213,7 +214,11 @@ the validated result is stored under ``output``.
        which is what gives a chatbot memory across turns.
    * - ``history_limit``
      - The most recent messages of the session sent with the prompt, the
-       current user message included. Default ``50``; ``0`` sends none.
+       current user message included. Default ``50``; ``0`` sends none. A
+       longer session is cut a step at a time — a fifth of the limit — so
+       between four fifths of the limit and all of it is sent. A window that
+       moved by one message per turn would never begin with the messages a
+       provider's prompt cache already holds.
    * - ``history_max_chars``
      - A ceiling on the characters of those messages. Whole messages are
        dropped from the oldest end until the rest fits; a message is never

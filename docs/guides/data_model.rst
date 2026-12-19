@@ -55,7 +55,8 @@ cached input tokens are billed differently enough that a figure derived from
 The agent runtime store
 =======================
 
-Six tables record execution and two record what people reported about it.
+Six tables record execution, two record what people reported about it and
+one holds stored answers.
 They form a strict hierarchy, with ``model_call_stats`` attached loosely to the
 side::
 
@@ -70,6 +71,7 @@ side::
                   └── feedback_attachments
 
     model_call_stats               (one provider call; agent, session, run by id)
+    cached_answers                 (one stored answer; agent by name)
 
 Deletion cascades down this hierarchy: removing an agent removes its sessions,
 and removing a session removes its runs, tasks, messages and feedback.
@@ -78,7 +80,9 @@ and removing a session removes its runs, tasks, messages and feedback.
 readable rather than removing them.
 ``model_call_stats`` stands outside the hierarchy: it names its agent, session
 and run by id, without foreign keys, so removing a session leaves the record of
-what the conversation cost in place.
+what the conversation cost in place. ``cached_answers`` stands outside it too:
+the lifetime of a stored answer is its own expiry, not that of the
+conversation it was computed in.
 
 ``agents``
 ----------
@@ -182,6 +186,13 @@ to an ``end`` node.
        is in progress and for a run whose process died before recording
        anything. It is not the sum of the tasks' durations: parallel branches
        overlap, and the walk between nodes takes time too.
+   * - ``cached``
+     - True for a run whose output was served from the answer cache: no node
+       executed, and the run's one task is named ``cache``.
+   * - ``cache_source_run_id``
+     - For such a run, the run that computed the answer, when that run was
+       recorded. It is not a foreign key: the source run may be deleted while
+       the answer is still served.
 
 The row is written when the run begins (``initialize_workflow_run``) and
 completed when it ends (``update_run``). There is no intermediate checkpoint,
@@ -190,7 +201,9 @@ which is why durable resume is not offered: a crashed process loses the run.
 ``duration_seconds`` was added in agents revision 0006 and is not backfilled.
 A run written before it keeps ``NULL``, and the backoffice statistics fall back
 to ``updated_at - created_at`` for such a row — an approximation, since
-``updated_at`` moves whenever the row is written again.
+``updated_at`` moves whenever the row is written again. ``cached`` and
+``cache_source_run_id`` were added in agents revision 0009; every earlier run
+reads as not cached.
 
 ``tasks``
 ---------
@@ -327,6 +340,10 @@ indexing job, ``StatsBridge(task_logger, agent_id)`` as the RAG service's
    * - ``cached_prompt_tokens``
      - The subset of ``prompt_tokens`` served from the provider's cache, which
        is billed at a fraction of fresh input.
+   * - ``cache_write_prompt_tokens``
+     - The subset of ``prompt_tokens`` written to the provider's cache, which
+       is billed at a premium by the providers that charge for the write.
+       ``NULL`` when the provider reports no write count.
    * - ``reasoning_tokens``
      - The subset of ``completion_tokens`` spent on reasoning the caller never
        sees.
@@ -338,6 +355,46 @@ indexing job, ``StatsBridge(task_logger, agent_id)`` as the RAG service's
 The two token-detail columns are what make cost computable downstream — with
 ``genai-prices`` or an equivalent price table — from a row that the library
 itself does not have to keep current.
+
+``cached_answers``
+------------------
+
+One row per entry of the answer cache (:class:`kavalai.db.CachedAnswerRow`),
+when the answers are kept in the agent database — the default for an engine
+with an ``AgentService``. :doc:`caching` describes what writes and reads it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - Column
+     - Purpose
+   * - ``key``
+     - The digest the engine derives from the agent, the workflow, the scope
+       and what was asked. It is unique, so storing an answer again replaces
+       its row.
+   * - ``agent_name``
+     - The workflow's name. A plain value, not a foreign key.
+   * - ``scope``
+     - The ``external_id`` the entry belongs to, or ``NULL`` for an entry
+       every caller of the agent shares.
+   * - ``fingerprint``
+     - Identifies the workflow that wrote the entry.
+   * - ``input_data``, ``output_data``
+     - The input and the output of the run that wrote the entry. The output
+       is what a later run is served.
+   * - ``source_run_id``
+     - The run that wrote the entry, without a foreign key.
+   * - ``created_at``, ``expires_at``
+     - When the entry was written and when it stops being served.
+
+No row refers to another table, so ``purge_sessions`` leaves the table alone
+and a stored answer outlives its source run. The database expires nothing by
+itself: an expired row is not served and stays until
+``AgentService.purge_cached_answers()`` removes it. The table holds copies of
+inputs and outputs, so a retention policy for conversations has to cover it;
+``AgentService.delete_cached_answers(agent_name, scope)`` removes the entries
+of one ``external_id``.
 
 Reading the store back
 ======================

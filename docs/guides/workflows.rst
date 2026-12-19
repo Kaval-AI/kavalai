@@ -95,6 +95,11 @@ a bare string input is treated as a context path. Branching nodes (``if`` /
 ``switch``) read the context through the safe expression language described in
 :doc:`safety`.
 
+Where a reference stands in a prompt matters to its price. A provider's prompt
+cache reuses only the text two calls share from their first character, so the
+text that never changes belongs first and the ``{{ … }}`` references after it;
+:doc:`caching` gives the reasoning and the setting that asks for caching.
+
 YAML vs. WorkflowBuilder
 ------------------------
 

@@ -941,3 +941,113 @@ def test_create_app_from_env_conf_refuses_attachments_by_default(
     create_app_from_env_conf()
 
     assert captured["feedback"].attachments is False
+
+
+# The answer cache over HTTP
+
+
+def make_cache_client(cache_controls):
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    engine = WorkflowEngine.from_yaml(
+        YAML, client_factory=_factory, answer_cache=MemoryAnswerCache(), cache_ttl=60
+    )
+    app = create_agent_app(
+        engine=engine, auth_dependency=lambda: None, cache_controls=cache_controls
+    )
+    return TestClient(app)
+
+
+def ask_over_http(client, route="/run_agent", **fields):
+    body = {"data": {"user_message": "hi"}, "external_id": "user-1", **fields}
+    return client.post(route, json=body)
+
+
+def test_a_request_may_use_the_cache_where_the_host_allows_it():
+    client = make_cache_client(cache_controls=True)
+
+    stored = ask_over_http(client, store_cache=True).json()
+    served = ask_over_http(client, use_cache=True).json()
+
+    assert (stored["cached"], served["cached"]) == (False, True)
+    assert served["data"] == stored["data"]
+
+
+def test_a_streamed_answer_says_it_came_from_the_cache():
+    client = make_cache_client(cache_controls=True)
+    ask_over_http(client, store_cache=True, cache_global=True)
+
+    response = ask_over_http(
+        client, "/stream_agent", use_cache=True, cache_global=True, external_id="other"
+    )
+
+    events = parse_sse(response.text)
+    assert [event["type"] for event in events] == [
+        "workflow_started",
+        "workflow_completed",
+    ]
+    assert events[-1]["cached"] is True
+
+
+@pytest.mark.parametrize("route", ["/run_agent", "/stream_agent"])
+def test_cache_fields_are_refused_unless_the_host_allows_them(route):
+    client = make_cache_client(cache_controls=False)
+
+    refused = ask_over_http(client, route, store_cache=True, cache_ttl=5)
+
+    assert refused.status_code == 403
+    assert "cache_ttl, store_cache" in refused.json()["detail"]
+    assert ask_over_http(client, route).status_code == 200
+
+
+def test_a_request_cannot_name_a_scope_and_ask_for_the_global_one():
+    client = make_cache_client(cache_controls=True)
+
+    response = ask_over_http(client, use_cache=True, cache_scope="u", cache_global=True)
+
+    assert response.status_code == 422
+
+
+def test_public_events_keep_the_cached_flag():
+    event = WorkflowStreamEvent(
+        type="workflow_completed", name="srv", cached=True, token_usage={"a": 1}
+    )
+
+    public = server_module.public_events(event)
+
+    assert public.cached is True
+    assert public.token_usage is None
+
+
+def test_create_app_from_env_conf_configures_the_answer_cache(
+    env_configured_agent, monkeypatch
+):
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    monkeypatch.setenv("KAVALAI_AGENT_ANSWER_CACHE", "memory")
+    monkeypatch.setenv("KAVALAI_AGENT_CACHE_TTL_SECONDS", "3600")
+    monkeypatch.setenv("KAVALAI_AGENT_CACHE_CONTROLS", "true")
+
+    app = create_app_from_env_conf()
+
+    engine = app.state.engine
+    assert isinstance(engine.answer_cache, MemoryAnswerCache)
+    assert engine.cache_ttl == 3600.0
+    with TestClient(app) as client:
+        response = client.post(
+            "/run_agent",
+            json={"data": {"user_message": "hi"}, "use_cache": True},
+            auth=("u", "p"),
+        )
+    # Past the host's gate, and refused by the engine: it names no scope.
+    assert response.status_code == 422
+    assert "needs a scope" in response.json()["detail"]
+
+
+def test_create_app_from_env_conf_keeps_answers_in_the_database_by_default(
+    env_configured_agent,
+):
+    app = create_app_from_env_conf()
+
+    assert app.state.engine.answer_cache is None
+    assert app.state.engine.cache_ttl is None

@@ -127,6 +127,47 @@ agent's, answers 404. Attachments (`"attachments": [{"data_url":
 `agentConnector(...).sendFeedback` speaks this already — pass it as the
 widget's `onFeedback`.
 
+## The answer cache — reuse a whole run's output
+
+Off unless a run asks. They are **arguments of a run, never YAML keys**:
+
+```python
+state = await engine.run(
+    {"user_message": "Why is the sea salty?"},
+    external_id="visitor-7",
+    use_cache=True,      # be served a stored answer, if there is one
+    store_cache=True,    # store this run's output, if it executed
+    cache_ttl=3600,      # seconds; or WorkflowEngine(cache_ttl=…)
+)
+state.cached             # True when no node ran
+```
+
+- `store_cache` alone always executes and replaces the entry (a script that
+  precomputes answers); `use_cache` alone never stores (requests served from
+  them). Both together cache an answer when it is first asked for.
+- **A scope is required.** It is the run's `external_id`, or `cache_scope=`.
+  Answers shared by every caller need `cache_scope=GLOBAL_SCOPE` (from
+  `kavalai`) — never a fallback, and a run with neither is refused.
+- **No default lifetime**: storing without a `cache_ttl` on the run or the
+  engine is refused.
+- The key is agent + workflow fingerprint + scope + input. `cache_key=` (any
+  JSON value) replaces the input, for a normalised question or a data version.
+- **A hit executes no node**: no tool or function side effect, and the
+  conversation history is not part of the key. Use it for requests that stand
+  on their own.
+- A hit is a recorded run of its own (`runs.cached`, one `cache` task) and
+  **is not streamed**: `workflow_started`, then `workflow_completed` with
+  `cached: true` and the whole `output_data`.
+- Answers are kept in the agent database by default (table `cached_answers`),
+  or `WorkflowEngine(answer_cache=MemoryAnswerCache())`, or your own
+  `BaseAnswerCache` subclass (`get` / `set` / `delete`; check it with
+  `kavalai.testing.check_answer_cache`).
+- Over HTTP the same names are request fields beside `data` (`cache_global:
+  true` for the global scope), honoured only with
+  `create_agent_router(..., cache_controls=True)` /
+  `KAVALAI_AGENT_CACHE_CONTROLS=true` — otherwise **403**. `/run_agent`
+  answers with `cached`.
+
 ## Calling it from Python
 
 ```python
@@ -290,7 +331,9 @@ a trace instead of a suspiciously healthy table.
 Providers return tokens, not money, and cached input is priced differently
 enough that a derived total would be wrong rather than merely stale. Do not add
 one; compute cost outside, from the token columns
-(`cached_prompt_tokens` and `reasoning_tokens` are there).
+(`cached_prompt_tokens`, `cache_write_prompt_tokens` and `reasoning_tokens`
+are there; the first two are parts of `prompt_tokens`, which is the whole
+input on every provider).
 
 **Every model call row carries `agent_id`, `session_id` and `run_id`** —
 indexed, without foreign keys — so cost per run or per conversation is a
@@ -339,12 +382,11 @@ active first, with counts and first/last message).
 ## Docker
 
 ```bash
-docker compose up postgres_db backoffice-migrations backoffice   # UI on :8000
+docker compose up postgres_db   # pgvector on :6543
 ```
 
-`docker-compose.yml` defines `postgres_db` (pgvector), `backoffice-migrations`,
-`backoffice`, and the optional `ollama` (11434), `crawl4ai` (11235) and
-`torproxy` services. The agent server is not in it: build
+`docker-compose.yml` defines only `postgres_db` (pgvector) and `crawl4ai`
+(11235); the backoffice and Ollama are not in it. Nor is the agent server: build
 `dockerfiles/agent.Dockerfile` and run the image with the entrypoint mode
 `agent-migrations` (needs `KAVALAI_DB_URI`, `KAVALAI_DB_SCHEMA`) and then
 `agent-server` (additionally `KAVALAI_AGENT_WORKFLOW_PATH`). The agent image

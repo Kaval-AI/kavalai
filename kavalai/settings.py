@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -33,6 +31,7 @@ LLM_PARAMETER_VARIABLES: dict[str, tuple[str, type]] = {
     "KAVALAI_LLM_TOP_P": ("top_p", float),
     "KAVALAI_LLM_REASONING_EFFORT": ("reasoning_effort", str),
     "KAVALAI_LLM_SERVICE_TIER": ("service_tier", str),
+    "KAVALAI_LLM_PROMPT_CACHE": ("prompt_cache", str),
     "KAVALAI_LLM_MAX_OUTPUT_TOKENS": ("max_output_tokens", int),
     "KAVALAI_LLM_TIMEOUT_SECONDS": ("timeout_seconds", float),
     "KAVALAI_LLM_STREAM_TIMEOUT_SECONDS": ("stream_timeout_seconds", float),

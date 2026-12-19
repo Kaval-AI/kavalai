@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -57,6 +55,16 @@ from kavalai.workflow.models import (
     WorkflowTimeoutError,
 )
 from kavalai.agent_service import AgentService
+from kavalai.answer_cache import (
+    BaseAnswerCache,
+    CachedAnswer,
+    CacheRequest,
+    CacheScope,
+    DatabaseAnswerCache,
+    answer_cache_key,
+    fingerprint,
+    resolve_scope,
+)
 from kavalai.telemetry import Telemetry
 from kavalai.workflow.state import WorkflowState
 from kavalai.workflow.tasklog.base import TaskLogger, TokenAccumulator
@@ -70,6 +78,9 @@ ClientFactory = Callable[..., BaseLlmClient]
 DEFAULT_RAG_SERVICE = "default"
 
 DEFAULT_MAX_NODE_VISITS = 1000
+
+# The task a run served from the answer cache records in place of its nodes.
+CACHE_TASK_NAME = "cache"
 
 
 @dataclass(frozen=True)
@@ -274,6 +285,16 @@ class WorkflowEngine:
         (the default) reports nothing. Pass
         :class:`kavalai.otel.OtelTelemetry` to export to OpenTelemetry. It is
         engine-level state: one instance serves every concurrent run.
+    answer_cache: Optional[BaseAnswerCache]
+        Where the answers of runs with ``store_cache`` are kept and those
+        with ``use_cache`` look. ``None`` (the default) keeps them in the
+        agent database, through ``agent_service``; an engine with neither
+        refuses the cache arguments of a run. Engine-level state, opened and
+        released by :meth:`connect` and :meth:`aclose`.
+    cache_ttl: Optional[float]
+        Seconds a cached answer lives when the run that stores it names no
+        ``cache_ttl`` of its own. There is no built-in lifetime: storing
+        with neither is refused.
     """
 
     def __init__(
@@ -291,8 +312,13 @@ class WorkflowEngine:
         record_context: bool = True,
         run_timeout: Optional[float] = None,
         telemetry: Optional[Telemetry] = None,
+        answer_cache: Optional[BaseAnswerCache] = None,
+        cache_ttl: Optional[float] = None,
     ) -> None:
         self.graph = graph
+        self.answer_cache = answer_cache
+        self.cache_ttl = cache_ttl
+        self._graph_fingerprint: Optional[str] = None
         self.telemetry = telemetry or Telemetry()
         self.agent_service = agent_service
         self.task_logger = task_logger
@@ -386,6 +412,8 @@ class WorkflowEngine:
             WorkflowEngine.from_yaml_path(...).connect()``.
         """
         await self.kernel.connect_mcp_servers()
+        if self.answer_cache:
+            await self.answer_cache.connect()
         return self
 
     async def aclose(self) -> None:
@@ -397,6 +425,8 @@ class WorkflowEngine:
         sessions other runs are still using.
         """
         await self.kernel.close()
+        if self.answer_cache:
+            await self.answer_cache.aclose()
 
     async def __aenter__(self) -> "WorkflowEngine":
         return await self.connect()
@@ -464,14 +494,26 @@ class WorkflowEngine:
         return service
 
     def _make_llm_client(
-        self, node_model: Optional[str], llm_kwargs: dict, run_context: RunContext
+        self, node: Union[LLMNode, AgentNode], run_context: RunContext
     ) -> BaseLlmClient:
-        model = self._resolve_model(node_model)
+        """The client for one visit of a model node.
+
+        Its parameters are the node's ``llm_kwargs`` over the graph's over the
+        engine's defaults. When they ask for prompt caching, the calls of
+        this node are given a cache key of their own, so that a provider
+        which routes by key keeps one node's prompts together.
+        """
+        model = self._resolve_model(node.llm_model)
         merged = {
             **self.default_llm_parameters,
             **self.graph.llm_kwargs,
-            **(llm_kwargs or {}),
+            **(node.llm_kwargs or {}),
         }
+        if merged.get("prompt_cache") in ("short", "long"):
+            merged.setdefault(
+                "prompt_cache_key",
+                client_factory_module.node_cache_key(self.graph.name, node.name),
+            )
         parameters = client_factory_module.build_parameters(merged)
         # The accumulator belongs to the run, not the engine: one engine serves
         # many concurrent runs (see ``kavalai.server``), and a shared counter
@@ -518,7 +560,7 @@ class WorkflowEngine:
         messages = [ChatMessage(role="system", content=text)]
         messages.extend(await self._chat_history(node, run_context))
 
-        client = self._make_llm_client(node.llm_model, node.llm_kwargs, run_context)
+        client = self._make_llm_client(node, run_context)
         output_type = self.get_data_type(node.output)
 
         start = time.perf_counter()
@@ -592,7 +634,7 @@ class WorkflowEngine:
         # this run's user message; the LLM node sends it as the last message
         # because its prompt is a system message alone.
         history = await self._chat_history(node, run_context, exclude_current_run=True)
-        client = self._make_llm_client(node.llm_model, node.llm_kwargs, run_context)
+        client = self._make_llm_client(node, run_context)
         output_type = self.get_data_type(node.output)
 
         agent = Agent(
@@ -1113,6 +1155,11 @@ class WorkflowEngine:
         task_logger: Optional[TaskLogger] = None,
         templates: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
+        use_cache: bool = False,
+        store_cache: bool = False,
+        cache_ttl: Optional[float] = None,
+        cache_scope: Optional[CacheScope] = None,
+        cache_key: Any = None,
     ) -> WorkflowState:
         """Execute the workflow for ``input_data`` and return the final state.
 
@@ -1129,6 +1176,14 @@ class WorkflowEngine:
                 :meth:`run_stream`.
             timeout: Seconds before the run is cancelled. See
                 :meth:`run_stream`.
+            use_cache: Look the answer up in the answer cache before walking
+                the workflow, and serve an unexpired entry instead. See
+                :meth:`run_stream`.
+            store_cache: Store the output of a successful run in the answer
+                cache, replacing the entry there.
+            cache_ttl: Seconds an entry written by this run lives.
+            cache_scope: Whose entries the run reads and writes.
+            cache_key: A value that stands in for the input in the cache key.
         """
         state = WorkflowState(workflow_name=self.graph.name)
         async for _ in self.run_stream(
@@ -1139,6 +1194,11 @@ class WorkflowEngine:
             task_logger=task_logger,
             templates=templates,
             timeout=timeout,
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_ttl=cache_ttl,
+            cache_scope=cache_scope,
+            cache_key=cache_key,
         ):
             pass
         return state
@@ -1167,6 +1227,83 @@ class WorkflowEngine:
         merged.update(overrides)
         return merged
 
+    def _new_run_context(
+        self,
+        input_data: dict,
+        templates: Optional[dict[str, str]],
+        run_logger: Optional[TaskLogger],
+    ) -> RunContext:
+        """The context of one run: its validated input, templates and counters.
+
+        Raises before anything is recorded when the input does not validate or
+        a template value is not one the workflow declares.
+        """
+        run_templates = self._merge_templates(templates)
+        parsed_input = self.get_data_type("input")(**input_data)
+
+        run_context = RunContext()
+        run_context.started_at = time.perf_counter()
+        # One aggregator per run, carried on the run context, so concurrent runs
+        # on the same engine never see each other's tokens.
+        run_context.token_stats = TokenAccumulator(run_logger, telemetry=self.telemetry)
+        # One sequence per run, shared with every parallel branch. The event
+        # loop is single-threaded, so allocation order is execution order.
+        run_context.seq_counter = itertools.count()
+        run_context.task_logger = run_logger
+        run_context.data["input"] = parsed_input
+        run_context.user_message = getattr(
+            parsed_input, "user_message", str(input_data)
+        )
+        run_context.templates = run_templates
+        run_context.template_overrides = dict(templates or {})
+        return run_context
+
+    async def _begin_recording(
+        self,
+        run_context: RunContext,
+        state: WorkflowState,
+        *,
+        session_id: Optional[str],
+        external_id: Optional[str],
+    ) -> None:
+        """Create the run row and its user message, and note their ids.
+
+        The agent, session and run ids go onto the run context, the state and
+        the token accumulator, so every later record of the run carries them.
+        """
+        agent, session, run = await self.agent_service.initialize_workflow_run(
+            agent_name=self.graph.name,
+            agent_description=self.graph.description,
+            input_schema=self.graph.data_types.get("input"),
+            output_schema=self.graph.data_types.get(self.graph.output_type),
+            workflow=self.graph.model_dump(),
+            session_id=UUID(session_id) if session_id else None,
+            external_id=external_id,
+            input_data=state.input_data,
+        )
+        run_context.agent_id = agent.id
+        run_context.session_id = session.id
+        run_context.run_id = run.id
+        # Lets ``history:`` inputs resolve values from previous runs.
+        run_context.agent_service = self.agent_service
+        # The accumulator is not shared with any other run, so setting these
+        # once is safe.
+        token_stats = run_context.token_stats
+        token_stats.agent_id = str(agent.id)
+        token_stats.session_id = str(session.id)
+        token_stats.run_id = str(run.id)
+        state.agent_id = str(agent.id)
+        state.session_id = str(session.id)
+        state.run_id = str(run.id)
+
+        await self.agent_service.add_chat_message(
+            agent_id=agent.id,
+            session_id=session.id,
+            run_id=run.id,
+            role="user",
+            content=run_context.user_message,
+        )
+
     async def run_stream(
         self,
         input_data: dict,
@@ -1177,6 +1314,11 @@ class WorkflowEngine:
         task_logger: Optional[TaskLogger] = None,
         templates: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
+        use_cache: bool = False,
+        store_cache: bool = False,
+        cache_ttl: Optional[float] = None,
+        cache_scope: Optional[CacheScope] = None,
+        cache_key: Any = None,
     ) -> AsyncGenerator[WorkflowStreamEvent, None]:
         """Execute the workflow, yielding :class:`WorkflowStreamEvent` events.
 
@@ -1210,29 +1352,50 @@ class WorkflowEngine:
                 branches included — and recorded as failed with a
                 :class:`~kavalai.workflow.models.WorkflowTimeoutError`.
                 Defaults to the engine's ``run_timeout``.
+            use_cache: Look the answer up in the answer cache first. An
+                unexpired entry is served as this run's output: the workflow
+                is not walked, no node runs and no model is called, and
+                ``workflow_completed`` carries ``cached=True``. The run is
+                still recorded, with ids of its own, as a run of one
+                ``cache`` task. On a miss the workflow runs as usual.
+            store_cache: Store the output of a successful run in the answer
+                cache, replacing any entry under the same key. A failed,
+                timed-out or truncated run stores nothing. Without
+                ``use_cache`` the workflow always runs, which is what a
+                script that precomputes or refreshes answers wants; with it,
+                answers are cached as they are first asked for.
+            cache_ttl: Seconds an entry written by this run lives. Defaults
+                to the engine's ``cache_ttl``; storing with neither is
+                refused.
+            cache_scope: Whose entries the run reads and writes: an
+                ``external_id``, or :data:`~kavalai.GLOBAL_SCOPE` for entries
+                every caller of the agent shares. Defaults to the run's
+                ``external_id``; a run with neither is refused.
+            cache_key: A JSON-serialisable value that stands in for the input
+                in the cache key — narrower than the input, to leave out a
+                field the answer does not depend on, or wider, to include
+                something outside the input that it does. The agent, the
+                workflow and the scope stay part of the key.
+
+        Raises:
+            WorkflowException: The run failed, or its arguments were refused
+                before anything was recorded — an undeclared template, or
+                cache arguments without a store, a scope or a lifetime.
         """
         invocation_id = uuid4().hex[:8]
         run_logger = task_logger or self.task_logger
-        # One aggregator per run, carried on the run context, so concurrent runs
-        # on the same engine never see each other's tokens.
-        token_stats = TokenAccumulator(run_logger, telemetry=self.telemetry)
-        run_templates = self._merge_templates(templates)
         run_timeout = timeout if timeout is not None else self.run_timeout
-
-        parsed_input = self.get_data_type("input")(**input_data)
-        run_context = RunContext()
-        run_context.started_at = time.perf_counter()
-        run_context.token_stats = token_stats
-        # One sequence per run, shared with every parallel branch. The event
-        # loop is single-threaded, so allocation order is execution order.
-        run_context.seq_counter = itertools.count()
-        run_context.task_logger = run_logger
-        run_context.data["input"] = parsed_input
-        run_context.user_message = getattr(
-            parsed_input, "user_message", str(input_data)
+        run_context = self._new_run_context(input_data, templates, run_logger)
+        token_stats = run_context.token_stats
+        cache = self._cache_request(
+            run_context,
+            external_id=external_id,
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_ttl=cache_ttl,
+            cache_scope=cache_scope,
+            cache_key=cache_key,
         )
-        run_context.templates = run_templates
-        run_context.template_overrides = dict(templates or {})
 
         if state is None:
             state = WorkflowState(workflow_name=self.graph.name)
@@ -1247,37 +1410,8 @@ class WorkflowEngine:
             logger.info(f"[{invocation_id}] Starting workflow '{self.graph.name}'")
 
             if self.agent_service:
-                agent, session, run = await self.agent_service.initialize_workflow_run(
-                    agent_name=self.graph.name,
-                    agent_description=self.graph.description,
-                    input_schema=self.graph.data_types.get("input"),
-                    output_schema=self.graph.data_types.get(self.graph.output_type),
-                    workflow=self.graph.model_dump(),
-                    session_id=UUID(session_id) if session_id else None,
-                    external_id=external_id,
-                    input_data=to_plain(input_data),
-                )
-                run_context.agent_id = agent.id
-                # Model calls are logged against the agent, session and run;
-                # the accumulator is not shared with any other run, so setting
-                # these once is safe.
-                token_stats.agent_id = str(agent.id)
-                token_stats.session_id = str(session.id)
-                token_stats.run_id = str(run.id)
-                run_context.session_id = session.id
-                run_context.run_id = run.id
-                # Lets ``history:`` inputs resolve values from previous runs.
-                run_context.agent_service = self.agent_service
-                state.agent_id = str(agent.id)
-                state.session_id = str(session.id)
-                state.run_id = str(run.id)
-
-                await self.agent_service.add_chat_message(
-                    agent_id=agent.id,
-                    session_id=session.id,
-                    run_id=run.id,
-                    role="user",
-                    content=run_context.user_message,
+                await self._begin_recording(
+                    run_context, state, session_id=session_id, external_id=external_id
                 )
 
             # Started from the context current here, so a host's request span
@@ -1291,31 +1425,30 @@ class WorkflowEngine:
                 invocation_id=invocation_id,
             )
             try:
-                yield WorkflowStreamEvent(
-                    type="workflow_started",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                )
-                walk = self._walk_from(
-                    self.graph.start,
-                    run_context,
-                    state,
-                    _VisitBudget(self.max_node_visits),
-                    trace=state.trace,
-                )
-                async for event in self.telemetry.within(
-                    run_span, _within_deadline(walk, run_timeout)
-                ):
-                    yield event
+                yield self._run_event("workflow_started", state)
+                cached_answer = await self._cached_answer(cache, state)
+                if cached_answer:
+                    await self._serve_cached(cached_answer, cache, run_context, state)
+                else:
+                    walk = self._walk_from(
+                        self.graph.start,
+                        run_context,
+                        state,
+                        _VisitBudget(self.max_node_visits),
+                        trace=state.trace,
+                    )
+                    async for event in self.telemetry.within(
+                        run_span, _within_deadline(walk, run_timeout)
+                    ):
+                        yield event
+                    await self._store_answer(cache, run_context, state)
                 state.token_usage = token_stats.summary()
-                yield WorkflowStreamEvent(
-                    type="workflow_completed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
+                yield self._run_event(
+                    "workflow_completed",
+                    state,
                     output_data=state.output_data,
                     token_usage=state.token_usage,
+                    cached=state.cached,
                 )
             except (GeneratorExit, asyncio.CancelledError):
                 # The consumer went away (client disconnect / task cancel):
@@ -1335,25 +1468,13 @@ class WorkflowEngine:
                 state.status = "failed"
                 state.error = str(e)
                 await self._record_failure(run_context, state)
-                yield WorkflowStreamEvent(
-                    type="workflow_failed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                    value=state.error,
-                )
+                yield self._run_event("workflow_failed", state, value=state.error)
                 raise
             except Exception as e:
                 state.status = "failed"
                 state.error = str(e)
                 await self._record_failure(run_context, state)
-                yield WorkflowStreamEvent(
-                    type="workflow_failed",
-                    name=self.graph.name,
-                    session_id=state.session_id,
-                    run_id=state.run_id,
-                    value=state.error,
-                )
+                yield self._run_event("workflow_failed", state, value=state.error)
                 raise WorkflowException(e) from e
             finally:
                 # The kernel is deliberately not closed here: it is engine
@@ -1370,6 +1491,262 @@ class WorkflowEngine:
                 if run_logger:
                     await run_logger.flush()
                 self._log_token_usage(invocation_id, token_stats)
+
+    def check_cache_arguments(
+        self,
+        *,
+        external_id: Optional[str] = None,
+        use_cache: bool = False,
+        store_cache: bool = False,
+        cache_ttl: Optional[float] = None,
+        cache_scope: Optional[CacheScope] = None,
+        cache_key: Any = None,
+    ) -> None:
+        """Refuse answer-cache arguments a run could not honour.
+
+        What :meth:`run_stream` checks before it records anything, for a host
+        that wants to answer a bad request before it starts a stream.
+
+        Raises:
+            WorkflowException: The arguments name no scope, no lifetime to
+                store under, or a key that is not JSON-serialisable; the
+                engine has nowhere to keep answers; or cache arguments are
+                given without ``use_cache`` or ``store_cache``.
+        """
+        self._resolved_cache_arguments(
+            external_id=external_id,
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_ttl=cache_ttl,
+            cache_scope=cache_scope,
+            cache_key=cache_key,
+        )
+
+    def _resolved_cache_arguments(
+        self,
+        *,
+        external_id: Optional[str],
+        use_cache: bool,
+        store_cache: bool,
+        cache_ttl: Optional[float],
+        cache_scope: Optional[CacheScope],
+        cache_key: Any,
+    ) -> Optional[tuple[BaseAnswerCache, Optional[str], Optional[float]]]:
+        """The store, scope and lifetime of a run's cache use, or ``None``.
+
+        Every refusal is raised here, before the run is recorded: a cache
+        argument that was silently ignored would be a run the caller believes
+        was cached.
+        """
+        if not (use_cache or store_cache):
+            ignored = [
+                name
+                for name, value in (
+                    ("cache_ttl", cache_ttl),
+                    ("cache_scope", cache_scope),
+                    ("cache_key", cache_key),
+                )
+                if value is not None
+            ]
+            if ignored:
+                raise WorkflowException(
+                    f"{', '.join(ignored)} has no effect without use_cache or "
+                    "store_cache."
+                )
+            return None
+
+        ttl = cache_ttl if cache_ttl is not None else self.cache_ttl
+        if store_cache and ttl is None:
+            raise WorkflowException(
+                "store_cache needs a lifetime: pass cache_ttl= to the run or "
+                "to the engine. There is no built-in one, because no single "
+                "lifetime suits both data that changes hourly and data that "
+                "changes monthly."
+            )
+        if ttl is not None and ttl <= 0:
+            raise WorkflowException(f"cache_ttl must be positive, got {ttl}.")
+        try:
+            scope = resolve_scope(cache_scope, external_id)
+            if cache_key is not None:
+                fingerprint(cache_key)
+        except ValueError as error:
+            raise WorkflowException(
+                str(error).replace("The value", "cache_key")
+            ) from error
+        return self._answer_cache(), scope, ttl
+
+    def _cache_request(
+        self,
+        run_context: RunContext,
+        *,
+        use_cache: bool,
+        store_cache: bool,
+        cache_key: Any,
+        **arguments: Any,
+    ) -> Optional[CacheRequest]:
+        """What this run asked of the answer cache, or ``None`` for nothing."""
+        resolved = self._resolved_cache_arguments(
+            use_cache=use_cache,
+            store_cache=store_cache,
+            cache_key=cache_key,
+            **arguments,
+        )
+        if resolved is None:
+            return None
+        store, scope, ttl = resolved
+        workflow = self._workflow_fingerprint(run_context.template_overrides)
+        asked = (
+            run_context.data["input"].model_dump(mode="json")
+            if cache_key is None
+            else cache_key
+        )
+        return CacheRequest(
+            store=store,
+            key=answer_cache_key(
+                agent_name=self.graph.name,
+                workflow_fingerprint=workflow,
+                scope=scope,
+                value=asked,
+            ),
+            scope=scope,
+            workflow_fingerprint=workflow,
+            read=use_cache,
+            write=store_cache,
+            ttl=ttl,
+        )
+
+    def _answer_cache(self) -> BaseAnswerCache:
+        """The engine's answer cache, built over the agent database if unset."""
+        if self.answer_cache is None:
+            if not self.agent_service:
+                raise WorkflowException(
+                    "use_cache and store_cache need somewhere to keep the "
+                    "answers: pass answer_cache= to the engine, or an "
+                    "agent_service, whose database then holds them."
+                )
+            self.answer_cache = DatabaseAnswerCache(self.agent_service)
+        return self.answer_cache
+
+    def _workflow_fingerprint(self, template_overrides: dict[str, str]) -> str:
+        """Identifies everything that shapes an answer besides its input.
+
+        The workflow document, the engine's model defaults and this run's
+        template values. An entry written under another fingerprint has
+        another key, so a changed prompt or model is never answered from an
+        old entry.
+        """
+        if self._graph_fingerprint is None:
+            self._graph_fingerprint = fingerprint(
+                {
+                    "workflow": self.graph.model_dump(mode="json"),
+                    "default_llm_model": self.default_llm_model,
+                    "default_llm_parameters": self.default_llm_parameters,
+                }
+            )
+        if not template_overrides:
+            return self._graph_fingerprint
+        return fingerprint(
+            {"engine": self._graph_fingerprint, "templates": template_overrides}
+        )
+
+    async def _cached_answer(
+        self, cache: Optional[CacheRequest], state: WorkflowState
+    ) -> Optional[CachedAnswer]:
+        """The stored answer this run is served, if it asked and there is one.
+
+        A store that fails is a miss: a cache outage costs latency, not the
+        run.
+        """
+        if cache is None:
+            return None
+        try:
+            return await cache.lookup()
+        except Exception as error:
+            logger.warning(
+                f"[{state.invocation_id}] Answer cache lookup failed, running "
+                f"the workflow: {error}"
+            )
+            return None
+
+    async def _serve_cached(
+        self,
+        entry: CachedAnswer,
+        cache: CacheRequest,
+        run_context: RunContext,
+        state: WorkflowState,
+    ) -> None:
+        """Complete the run with a stored answer instead of walking the graph.
+
+        The run is recorded like any other — its own run row, the assistant
+        message, the duration — plus one ``cache`` task that says where the
+        answer came from, so the task debugger shows a run of one step.
+        """
+        state.cached = True
+        served_from = {
+            "key": cache.key,
+            "scope": "global" if cache.scope is None else cache.scope,
+            "source_run_id": str(entry.source_run_id) if entry.source_run_id else None,
+            "created_at": entry.created_at.isoformat(),
+            "expires_at": entry.expires_at.isoformat(),
+        }
+        self._log_task(
+            run_context,
+            name=CACHE_TASK_NAME,
+            node_type="cache",
+            inputs={**served_from, "stored_input": entry.input_data},
+            output=entry.output_data,
+            duration=self._elapsed(run_context) or 0.0,
+            seq=next(run_context.seq_counter),
+        )
+        await self._record_completion(
+            run_context,
+            state,
+            entry.output_data,
+            context=lambda: {
+                "input": to_plain(run_context.data.get("input")),
+                "cache": served_from,
+            },
+            served=entry,
+        )
+
+    async def _store_answer(
+        self,
+        cache: Optional[CacheRequest],
+        run_context: RunContext,
+        state: WorkflowState,
+    ) -> None:
+        """Store a completed run's output, if the run asked for that.
+
+        Reached only after a successful walk, so a failed, timed-out or
+        truncated run stores nothing. A store that fails loses the entry, not
+        the run.
+        """
+        if not (cache and cache.write and isinstance(state.output_data, dict)):
+            return
+        try:
+            await cache.store_answer(
+                agent_name=self.graph.name,
+                input_data=state.input_data,
+                output_data=state.output_data,
+                source_run_id=run_context.run_id,
+            )
+        except Exception as error:
+            logger.warning(
+                f"[{state.invocation_id}] Answer cache store failed, the answer "
+                f"is not cached: {error}"
+            )
+
+    def _run_event(
+        self, event_type: str, state: WorkflowState, **fields: Any
+    ) -> WorkflowStreamEvent:
+        """A lifecycle event of the run ``state`` describes."""
+        return WorkflowStreamEvent(
+            type=event_type,
+            name=self.graph.name,
+            session_id=state.session_id,
+            run_id=state.run_id,
+            **fields,
+        )
 
     def _log_token_usage(self, invocation_id: str, s: TokenAccumulator) -> None:
         """Log the aggregate model token usage for the run."""
@@ -1476,6 +1853,28 @@ class WorkflowEngine:
     ) -> None:
         output_value = run_context.data.get(node.output)
         output_data = to_plain(output_value) if output_value is not None else None
+        await self._record_completion(
+            run_context,
+            state,
+            output_data,
+            context=lambda: self._recorded_context(run_context, node.output),
+        )
+
+    async def _record_completion(
+        self,
+        run_context: RunContext,
+        state: WorkflowState,
+        output_data: Optional[dict],
+        *,
+        context: Callable[[], dict],
+        served: Optional[CachedAnswer] = None,
+    ) -> None:
+        """Record a run's output: on the state, the run row and the chat history.
+
+        ``context`` builds what ``runs.context`` keeps and is called only when
+        the run is recorded. ``served`` is the cached answer the output came
+        from, which marks the run as served from the cache.
+        """
         state.output_data = output_data
         state.status = "completed"
         state.duration_seconds = self._elapsed(run_context)
@@ -1484,13 +1883,19 @@ class WorkflowEngine:
             await self.agent_service.update_run(
                 run_context.run_id,
                 output_data=output_data,
-                context=self._recorded_context(run_context, node.output),
+                context=context(),
                 duration_seconds=state.duration_seconds,
+                cached=True if served else None,
+                cache_source_run_id=served.source_run_id if served else None,
             )
             # Chat-shaped workflows answer in `agent_response`; for any other
             # output type record the data itself, so the chat history is never
             # blank (mirrors the `user_message` fallback on the input side).
-            agent_response = getattr(output_value, "agent_response", None)
+            agent_response = (
+                output_data.get("agent_response")
+                if isinstance(output_data, dict)
+                else None
+            )
             if agent_response is None:
                 agent_response = (
                     json.dumps(output_data) if output_data is not None else ""

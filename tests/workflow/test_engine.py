@@ -574,6 +574,55 @@ def test_resolve_model_falls_back_to_the_engine_default():
     assert engine._resolve_model("openai/node") == "openai/node"
 
 
+@pytest.mark.parametrize(
+    "llm_kwargs, cache_key",
+    [
+        ({"prompt_cache": "short"}, "wf:n"),
+        ({"prompt_cache": "long", "prompt_cache_key": "mine"}, "mine"),
+        ({"prompt_cache": "none"}, None),
+        ({}, None),
+    ],
+)
+def test_a_node_that_asks_for_prompt_caching_gets_a_cache_key(llm_kwargs, cache_key):
+    """The key is the agent and node name, unless the author gave one."""
+    from kavalai.run_context import RunContext
+
+    seen = {}
+
+    def factory(model, parameters, stats_receiver):
+        seen["parameters"] = parameters
+        return make_factory()(model, parameters, stats_receiver)
+
+    nodes = [
+        {"name": "s", "type": "start", "next": "n"},
+        {
+            "name": "n",
+            "type": "llm",
+            "prompt": "p",
+            "output": "output",
+            "next": "e",
+            "llm_kwargs": llm_kwargs,
+        },
+        {"name": "e", "type": "end", "output": "output"},
+    ]
+    engine = WorkflowEngine.from_dict(graph_dict(nodes), client_factory=factory)
+
+    engine._make_llm_client(engine.node_map["n"], RunContext())
+
+    assert seen["parameters"].prompt_cache_key == cache_key
+
+
+def test_an_unknown_prompt_cache_value_fails_when_the_workflow_loads():
+    nodes = [
+        {"name": "s", "type": "start", "next": "e"},
+        {"name": "e", "type": "end", "output": "output"},
+    ]
+    with pytest.raises(WorkflowException, match="prompt_cache"):
+        WorkflowEngine.from_dict(
+            graph_dict(nodes, llm_kwargs={"prompt_cache": "sometimes"})
+        )
+
+
 def test_default_llm_parameters_sit_below_graph_and_node():
     """node > graph > engine defaults > provider defaults."""
     from kavalai.run_context import RunContext
@@ -608,7 +657,7 @@ def test_default_llm_parameters_sit_below_graph_and_node():
         },
     )
     node = engine.node_map["n"]
-    engine._make_llm_client(node.llm_model, node.llm_kwargs, RunContext())
+    engine._make_llm_client(node, RunContext())
     parameters = seen["parameters"]
     assert parameters.temperature == 0.5  # graph beats the engine default
     assert parameters.top_p == 0.1  # node beats both
@@ -2675,3 +2724,341 @@ async def test_telemetry_ends_a_run_whose_consumer_went_away():
         await asyncio.sleep(0.01)
     # Abandoning a run is not an error of the node it was in.
     assert answer["ended"] and answer["error"] is None
+
+
+# The answer cache
+
+
+CACHE_NODES = [
+    {"name": "s", "type": "start", "next": "answer"},
+    {
+        "name": "answer",
+        "type": "llm",
+        "prompt": "respond",
+        "inputs": {"input": {"type": "context", "value": "input"}},
+        "output": "output",
+        "next": "e",
+    },
+    {"name": "e", "type": "end", "output": "output"},
+]
+
+
+def cache_engine(replies, **engine_kwargs):
+    """An engine whose model answers from ``replies``, and that model."""
+    from kavalai.answer_cache import MemoryAnswerCache
+    from kavalai.testing import ScriptedLlmClient
+
+    model = ScriptedLlmClient(
+        [
+            {"agent_response": reply} if isinstance(reply, str) else reply
+            for reply in replies
+        ]
+    )
+    engine_kwargs.setdefault("answer_cache", MemoryAnswerCache())
+    engine_kwargs.setdefault("cache_ttl", 60)
+    graph = graph_dict(
+        engine_kwargs.pop("nodes", CACHE_NODES), **engine_kwargs.pop("graph", {})
+    )
+    engine = WorkflowEngine.from_dict(graph, client_factory=model, **engine_kwargs)
+    return engine, model
+
+
+async def ask(engine, text="hello", **run_kwargs):
+    run_kwargs.setdefault("external_id", "user-1")
+    return await engine.run({"user_message": text}, **run_kwargs)
+
+
+async def test_an_answer_stored_by_one_run_is_served_to_the_next():
+    engine, model = cache_engine(["computed"])
+
+    stored = await ask(engine, store_cache=True)
+    served = await ask(engine, use_cache=True)
+
+    assert not stored.cached
+    assert served.cached
+    assert served.status == "completed"
+    assert served.output_data == {"agent_response": "computed"}
+    assert served.trace == []
+    assert served.token_usage["model_calls"] == 0
+    assert len(model.calls) == 1
+
+
+async def test_a_run_without_cache_arguments_does_not_touch_the_cache():
+    engine, model = cache_engine(["first", "second"])
+
+    await ask(engine, store_cache=True)
+    plain = await ask(engine)
+
+    assert not plain.cached
+    assert plain.output_data == {"agent_response": "second"}
+
+
+async def test_use_cache_alone_runs_on_a_miss_and_stores_nothing():
+    engine, model = cache_engine(["first", "second"])
+
+    first = await ask(engine, use_cache=True)
+    second = await ask(engine, use_cache=True)
+
+    assert [first.cached, second.cached] == [False, False]
+    assert len(model.calls) == 2
+    assert await engine.answer_cache.list_entries() == []
+
+
+async def test_store_cache_alone_always_runs_and_replaces_the_entry():
+    """What a script that refreshes precomputed answers relies on."""
+    engine, model = cache_engine(["old", "new"])
+
+    await ask(engine, store_cache=True)
+    refreshed = await ask(engine, store_cache=True)
+    served = await ask(engine, use_cache=True)
+
+    assert not refreshed.cached
+    assert served.output_data == {"agent_response": "new"}
+    assert len(await engine.answer_cache.list_entries()) == 1
+
+
+async def test_both_switches_cache_an_answer_when_it_is_first_asked_for():
+    engine, model = cache_engine(["computed"])
+
+    first = await ask(engine, use_cache=True, store_cache=True)
+    second = await ask(engine, use_cache=True, store_cache=True)
+
+    assert [first.cached, second.cached] == [False, True]
+    assert len(model.calls) == 1
+
+
+async def test_an_entry_belongs_to_the_scope_that_stored_it():
+    engine, model = cache_engine(["for user 1", "for user 2"])
+
+    await ask(engine, store_cache=True, external_id="user-1")
+    other = await ask(engine, use_cache=True, external_id="user-2")
+
+    assert not other.cached
+    assert other.output_data == {"agent_response": "for user 2"}
+
+
+async def test_cache_scope_lets_a_script_store_for_a_user_it_does_not_run_as():
+    engine, model = cache_engine(["precomputed"])
+
+    await ask(
+        engine, store_cache=True, external_id="precompute:1", cache_scope="user-1"
+    )
+    served = await ask(engine, use_cache=True, external_id="user-1")
+
+    assert served.cached
+
+
+async def test_the_global_scope_is_shared_and_never_a_fallback():
+    from kavalai import GLOBAL_SCOPE
+
+    engine, model = cache_engine(["shared", "own"])
+
+    await ask(engine, store_cache=True, cache_scope=GLOBAL_SCOPE)
+    anyone = await ask(
+        engine, use_cache=True, cache_scope=GLOBAL_SCOPE, external_id="user-9"
+    )
+    scoped = await ask(engine, use_cache=True, external_id="global")
+
+    assert anyone.cached
+    assert not scoped.cached
+    with pytest.raises(WorkflowException, match="needs a scope"):
+        await engine.run({"user_message": "hello"}, use_cache=True)
+
+
+async def test_a_cache_key_stands_in_for_the_input():
+    engine, model = cache_engine(["answer", "other day"])
+
+    await ask(engine, "What sold best?", store_cache=True, cache_key=["best", 1])
+    reworded = await ask(
+        engine, "Which product sold best?", use_cache=True, cache_key=["best", 1]
+    )
+    next_day = await ask(
+        engine, "What sold best?", use_cache=True, cache_key=["best", 2]
+    )
+
+    assert reworded.cached
+    assert not next_day.cached
+    with pytest.raises(WorkflowException, match="not JSON-serialisable"):
+        await ask(engine, use_cache=True, cache_key={"when": object()})
+
+
+async def test_a_changed_workflow_is_not_answered_from_an_old_entry():
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    shared = MemoryAnswerCache()
+    engine, _ = cache_engine(["old prompt"], answer_cache=shared)
+    await ask(engine, store_cache=True)
+
+    changed_nodes = [dict(node) for node in CACHE_NODES]
+    changed_nodes[1]["prompt"] = "respond politely"
+    changed, _ = cache_engine(["new prompt"], answer_cache=shared, nodes=changed_nodes)
+    other_model, _ = cache_engine(
+        ["other model"], answer_cache=shared, default_llm_parameters={"top_p": 0.5}
+    )
+
+    assert not (await ask(changed, use_cache=True)).cached
+    assert not (await ask(other_model, use_cache=True)).cached
+    assert (await ask(engine, use_cache=True)).cached
+
+
+async def test_a_run_template_value_is_part_of_the_key():
+    engine, model = cache_engine(
+        ["formal", "casual"],
+        graph={"templates": [{"name": "tone", "value": "neutral"}]},
+    )
+
+    await ask(engine, store_cache=True, templates={"tone": "formal"})
+    same = await ask(engine, use_cache=True, templates={"tone": "formal"})
+    other = await ask(engine, use_cache=True, templates={"tone": "casual"})
+
+    assert same.cached
+    assert not other.cached
+
+
+async def test_an_expired_entry_is_not_served():
+    engine, model = cache_engine(["first", "second"])
+
+    await ask(engine, store_cache=True, cache_ttl=0.01)
+    await asyncio.sleep(0.05)
+    late = await ask(engine, use_cache=True)
+
+    assert not late.cached
+
+
+@pytest.mark.parametrize(
+    "run_kwargs, engine_kwargs, message",
+    [
+        ({"cache_ttl": 5}, {}, "cache_ttl has no effect"),
+        ({"cache_scope": "u", "cache_key": 1}, {}, "cache_scope, cache_key has no"),
+        ({"store_cache": True}, {"cache_ttl": None}, "needs a lifetime"),
+        ({"store_cache": True, "cache_ttl": 0}, {}, "must be positive"),
+        ({"use_cache": True}, {"answer_cache": None}, "somewhere to keep"),
+    ],
+)
+async def test_cache_arguments_that_cannot_be_honoured_are_refused(
+    run_kwargs, engine_kwargs, message
+):
+    engine, model = cache_engine(["never"], **engine_kwargs)
+
+    with pytest.raises(WorkflowException, match=message):
+        await ask(engine, **run_kwargs)
+
+    assert model.calls == []
+
+
+async def test_a_failed_run_stores_nothing():
+    engine, model = cache_engine([RuntimeError("provider down")])
+
+    with pytest.raises(WorkflowException):
+        await ask(engine, store_cache=True)
+
+    assert await engine.answer_cache.list_entries() == []
+
+
+async def test_a_failing_store_costs_the_cache_not_the_run():
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    class Unreachable(MemoryAnswerCache):
+        async def get(self, key):
+            raise ConnectionError("cache down")
+
+        async def set(self, key, entry):
+            raise ConnectionError("cache down")
+
+    engine, model = cache_engine(["computed"], answer_cache=Unreachable())
+
+    state = await ask(engine, use_cache=True, store_cache=True)
+
+    assert state.status == "completed"
+    assert not state.cached
+    assert state.output_data == {"agent_response": "computed"}
+
+
+async def test_a_served_run_is_recorded_as_a_run_of_its_own():
+    from kavalai.workflow.tasklog import MemoryTaskLogger
+
+    service = make_agent_service()
+    engine, model = cache_engine(["computed"], agent_service=service, answer_cache=None)
+    tlog = MemoryTaskLogger()
+
+    stored = await ask(
+        engine, store_cache=True, external_id="script:1", cache_scope="user-1"
+    )
+    served = await ask(engine, use_cache=True, external_id="user-1", task_logger=tlog)
+
+    assert served.cached
+    assert served.run_id != stored.run_id
+    assert served.session_id != stored.session_id
+    assert served.duration_seconds is not None
+
+    async with service.session_maker() as db:
+        runs = {str(run.id): run for run in (await db.execute(select(Run))).scalars()}
+    hit, source = runs[served.run_id], runs[stored.run_id]
+    assert hit.cached and not source.cached
+    assert str(hit.cache_source_run_id) == stored.run_id
+    assert hit.output_data == {"agent_response": "computed"}
+    assert hit.context["cache"]["scope"] == "user-1"
+    assert hit.context["input"] == {"user_message": "hello"}
+
+    # Later turns of the session see the served answer in their history.
+    history = await service.get_chat_history(UUID(served.session_id))
+    assert [(m.role, m.content) for m in history] == [
+        ("user", "hello"),
+        ("assistant", "computed"),
+    ]
+
+    # One task says where the answer came from; no model call is recorded.
+    (task,) = tlog.records
+    assert (task.name, task.node_type, task.seq) == ("cache", "cache", 0)
+    assert task.inputs["source_run_id"] == stored.run_id
+    assert task.inputs["stored_input"] == {"user_message": "hello"}
+    assert task.output == {"agent_response": "computed"}
+    assert tlog.model_calls == []
+    assert len(await service.list_cached_answers("wf")) == 1
+
+
+async def test_the_stream_of_a_served_run_has_no_node_events():
+    engine, model = cache_engine(["computed"])
+    await ask(engine, store_cache=True)
+
+    events = [
+        event
+        async for event in engine.run_stream(
+            {"user_message": "hello"}, external_id="user-1", use_cache=True
+        )
+    ]
+
+    assert [event.type for event in events] == [
+        "workflow_started",
+        "workflow_completed",
+    ]
+    assert events[-1].cached is True
+    assert events[-1].output_data == {"agent_response": "computed"}
+
+
+async def test_a_computed_run_says_it_was_not_cached():
+    engine, model = cache_engine(["computed"])
+
+    events = [e async for e in engine.run_stream({"user_message": "hello"})]
+
+    assert events[-1].cached is False
+
+
+async def test_the_engine_opens_and_closes_its_answer_cache():
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    class Counting(MemoryAnswerCache):
+        opened = closed = 0
+
+        async def connect(self):
+            self.opened += 1
+
+        async def aclose(self):
+            self.closed += 1
+
+    cache = Counting()
+    engine, _ = cache_engine([], answer_cache=cache)
+
+    async with engine:
+        assert (cache.opened, cache.closed) == (1, 0)
+    assert cache.closed == 1

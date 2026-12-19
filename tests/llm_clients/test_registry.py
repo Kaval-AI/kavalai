@@ -61,6 +61,7 @@ def clean_registry():
             registry.llm_providers,
             registry.embedding_providers,
             registry.rag_services,
+            registry.answer_caches,
         )
     }
     yield
@@ -321,3 +322,33 @@ def test_registries_are_independent(clean_registry):
     assert "shared" in registry.registered_llm_providers()
     assert "shared" in registry.registered_embedding_providers()
     assert "shared" not in registry.registered_rag_services()
+
+
+def test_the_memory_answer_cache_is_registered_by_the_library():
+    from kavalai.answer_cache import MemoryAnswerCache
+
+    cache = registry.make_answer_cache("memory", max_entries=5)
+
+    assert isinstance(cache, MemoryAnswerCache)
+    assert cache.max_entries == 5
+    assert "memory" in registry.registered_answer_caches()
+
+
+def test_an_answer_cache_uri_selects_the_store_by_its_scheme(clean_registry):
+    class RedisLike:
+        def __init__(self, uri, namespace="kavalai"):
+            self.uri, self.namespace = uri, namespace
+
+    registry.register_answer_cache("redis", RedisLike, namespace="answers")
+
+    cache = registry.make_answer_cache("redis://cache.internal:6379/0")
+
+    assert (cache.uri, cache.namespace) == (
+        "redis://cache.internal:6379/0",
+        "answers",
+    )
+
+
+def test_an_unregistered_answer_cache_names_how_to_register_one():
+    with pytest.raises(registry.RegistryError, match="register_answer_cache"):
+        registry.make_answer_cache("memcached://localhost")

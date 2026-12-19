@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -73,25 +71,15 @@ class GeminiClient(BaseLlmClient):
         except ValueError as e:
             raise LlmClientException(str(e)) from e
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual Gemini API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _request(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> Tuple[List[types.Content], Dict[str, Any]]:
+        """The contents and the generation config of one call."""
         system_instruction, contents = convert_messages(
             [msg.model_dump() for msg in ensure_user_turn(chat_history.messages)]
         )
 
-        config_kwargs = {}
+        config_kwargs: Dict[str, Any] = {}
         params = self.parameters
         if params.temperature is not None:
             config_kwargs["temperature"] = params.temperature
@@ -122,17 +110,30 @@ class GeminiClient(BaseLlmClient):
             schema = response_model.model_json_schema()
             remove_additional_properties(schema)
             config_kwargs["response_schema"] = schema
+        return contents, config_kwargs
 
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual Gemini API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        contents, config_kwargs = self._request(chat_history, response_model)
         config = types.GenerateContentConfig(**config_kwargs)
 
         thought_streamer = None
         if config_kwargs.get("thinking_config"):
             thought_streamer = streamer.get_value_streamer("thought")
 
-        prompt_tokens = 0
-        completion_tokens = 0
-        cached_prompt_tokens = None
-        reasoning_tokens = None
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
         finish_reason = None
         full_response = ""
 
@@ -155,15 +156,7 @@ class GeminiClient(BaseLlmClient):
                                 full_response += part.text
                                 await value_streamer.stream_partial(part.text)
                 if chunk.usage_metadata:
-                    usage = chunk.usage_metadata
-                    prompt_tokens = usage.prompt_token_count or 0
-                    # Absent when the cap is spent on thoughts alone.
-                    completion_tokens = usage.candidates_token_count or 0
-                    # Context cache hits and "thinking" tokens, when reported.
-                    cached_prompt_tokens = getattr(
-                        usage, "cached_content_token_count", None
-                    )
-                    reasoning_tokens = getattr(usage, "thoughts_token_count", None)
+                    usage = usage_counts(chunk.usage_metadata)
         except Exception as e:
             logger.error(f"Gemini Stream Error: {e}")
             raise
@@ -173,18 +166,12 @@ class GeminiClient(BaseLlmClient):
             "contents": [str(c) for c in contents],
             "config": config_kwargs,
         }
-        usage_counts = {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "cached_prompt_tokens": cached_prompt_tokens,
-            "reasoning_tokens": reasoning_tokens,
-        }
         if finish_reason == types.FinishReason.MAX_TOKENS:
             raise self._output_truncated(
                 finish_reason.value,
                 full_response,
                 request_data=request_data,
-                **usage_counts,
+                **usage,
             )
 
         await value_streamer.stream_complete()
@@ -195,8 +182,22 @@ class GeminiClient(BaseLlmClient):
             request_data=request_data,
             response_data=full_response,
             started=start_time,
-            **usage_counts,
+            **usage,
         )
+
+
+def usage_counts(usage: Any) -> dict[str, Any]:
+    """The token counts of a ``usage_metadata``, named as a model call stat.
+
+    The candidate count is absent when the output cap is spent on thoughts
+    alone. Context cache hits and thinking tokens are present when reported.
+    """
+    return {
+        "prompt_tokens": usage.prompt_token_count or 0,
+        "completion_tokens": usage.candidates_token_count or 0,
+        "cached_prompt_tokens": getattr(usage, "cached_content_token_count", None),
+        "reasoning_tokens": getattr(usage, "thoughts_token_count", None),
+    }
 
 
 def convert_messages(

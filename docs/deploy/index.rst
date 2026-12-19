@@ -20,15 +20,18 @@ on a network mount is not safe for a writer.
 Local stack with Docker Compose
 -------------------------------
 
-The repository's ``docker-compose.yml`` brings up everything needed for
-development:
+The repository's ``docker-compose.yml`` holds the services that local
+development and the test suite use: PostgreSQL with ``pgvector`` on host port
+``6543``, and the crawler behind ``crawl_url`` / ``web_search`` on ``11235``.
 
 .. code-block:: bash
 
-   docker compose up postgres_db backoffice-migrations backoffice
+   docker compose up postgres_db
 
-That starts PostgreSQL with ``pgvector`` (on host port ``6543``), migrates the
-backoffice schema, and serves the UI at ``http://localhost:8000``.
+The backoffice is not part of it; it runs from its image or from the package,
+as `Running the backoffice`_ describes. Nor is a model server: for
+``ollama/…`` models, run Ollama yourself and set ``OLLAMA_HOST``. The
+library's own Ollama tests start a container of their own.
 
 Add the runtime tables for your agents. There is no Compose service for this
 step — the agent database belongs to the deployment that runs the workflow —
@@ -38,21 +41,6 @@ so run the migration set against the development instance directly:
 
    KAVALAI_DB_URI=postgresql://kavalai_dev:kavalai_dev@localhost:6543/kavalai_dev \
    KAVALAI_DB_SCHEMA=agents python -m kavalai.migrate_db agents
-
-Optional services, for when you need them:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 80
-
-   * - Service
-     - What it is
-   * - ``ollama``
-     - Local model server on ``11434``, for ``ollama/…`` models.
-   * - ``crawl4ai``
-     - The crawler behind ``crawl_url`` / ``web_search`` on ``11235``.
-   * - ``torproxy``
-     - Tor + Privoxy, for ``http_request(use_proxy=True)``.
 
 Migrations
 ----------

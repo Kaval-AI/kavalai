@@ -92,9 +92,7 @@ async def test_prompt_tool_call_then_output(mock_kernel, run_context):
     StepOutput = get_step_output_type(MockResponse)
     step1 = StepOutput(
         instructions="call the test tool",
-        tool_calls=[
-            ToolCall(name="python://test_tool", args={"val": 1}, call_id="c1")
-        ],
+        tool_calls=[ToolCall(name="python://test_tool", args={"val": 1}, call_id="c1")],
     )
     step2 = StepOutput(
         instructions="return the final answer",
@@ -202,7 +200,10 @@ async def test_tool_results_are_isolated_across_invocations(mock_kernel, run_con
     # The prior invocation's call_id no longer exists: the call is not run,
     # and the model is told which results it can refer to.
     mock_kernel.call_tool.assert_not_awaited()
-    assert "`x` refers to the call_id 'c1', which does not exist" in client.seen[-1][-1].content
+    assert (
+        "`x` refers to the call_id 'c1', which does not exist"
+        in client.seen[-1][-1].content
+    )
     assert "Available: none" in client.seen[-1][-1].content
 
 
@@ -465,7 +466,9 @@ async def test_agent_creates_its_own_run_context_when_none_is_given(mock_kernel)
         ('{"filters": {"year": 2026}}', {"filters": {"year": 2026}}),
     ],
 )
-def test_parse_json_object_reads_an_object_or_a_json_object_in_a_string(value, expected):
+def test_parse_json_object_reads_an_object_or_a_json_object_in_a_string(
+    value, expected
+):
     assert _parse_json_object("args", value) == expected
 
 
@@ -515,7 +518,10 @@ def test_written_arguments_come_from_args_and_args_json():
 
 def test_a_null_in_args_is_not_supplied_and_a_null_in_args_json_is_kept():
     assert _written_arguments(call(args={"a": 1, "b": None})) == {"a": 1}
-    assert _written_arguments(call(args_json='{"a": 1, "b": null}')) == {"a": 1, "b": None}
+    assert _written_arguments(call(args_json='{"a": 1, "b": null}')) == {
+        "a": 1,
+        "b": None,
+    }
 
 
 def test_written_arguments_do_not_alter_the_call():
@@ -559,9 +565,9 @@ def test_refs_are_read_from_an_object_keyed_by_argument():
         ArgRef(arg="uid", source="input", key="user_id"),
     ]
     # The key of the object names the argument, whatever the entry says.
-    assert _read_refs(call(refs={"a": {"arg": "b", "source": "step", "key": "c1"}})) == [
-        ArgRef(arg="a", source="step", key="c1")
-    ]
+    assert _read_refs(
+        call(refs={"a": {"arg": "b", "source": "step", "key": "c1"}})
+    ) == [ArgRef(arg="a", source="step", key="c1")]
 
 
 @pytest.mark.parametrize(
@@ -607,7 +613,9 @@ def test_a_ref_to_nothing_is_refused_with_what_is_available():
         "`a` refers to the call_id 'nope', which does not exist. Available: c1, c2."
     )
     with pytest.raises(_ToolArgumentError) as error:
-        _resolve_ref(ArgRef(arg="a", source="input", key="nope"), {"c1": 1}, {"user_id": "u-1"})
+        _resolve_ref(
+            ArgRef(arg="a", source="input", key="nope"), {"c1": 1}, {"user_id": "u-1"}
+        )
     assert str(error.value) == (
         "`a` refers to the context variable 'nope', which does not exist. "
         "Available: user_id."
@@ -666,7 +674,9 @@ def test_arguments_are_resolved_from_written_values_and_references():
         ],
     )
 
-    args, refs = _resolve_arguments(tool_call, {"c1": {"title": "T"}}, {"user_id": "u-1"})
+    args, refs = _resolve_arguments(
+        tool_call, {"c1": {"title": "T"}}, {"user_id": "u-1"}
+    )
 
     assert args == {"mode": "fast", "document": {"title": "T"}, "uid": "u-1"}
     assert refs == {
@@ -700,7 +710,10 @@ def test_the_later_of_two_references_to_one_argument_counts():
 
 def test_a_call_without_arguments_resolves_to_none():
     assert _resolve_arguments(call(), {}, {}) == ({}, {})
-    assert _resolve_arguments(call(args="", args_json="  ", refs=[]), {}, {}) == ({}, {})
+    assert _resolve_arguments(call(args="", args_json="  ", refs=[]), {}, {}) == (
+        {},
+        {},
+    )
 
 
 @pytest.mark.parametrize(
@@ -758,7 +771,10 @@ def test_a_step_with_an_unknown_tool_call_field_is_refused():
     assert step.tool_calls[0].args == {"a": 1}
     with pytest.raises(ValidationError):
         StepOutput.model_validate(
-            {"instructions": "i", "tool_calls": [{"name": "python://t", "arguments": {}}]}
+            {
+                "instructions": "i",
+                "tool_calls": [{"name": "python://t", "arguments": {}}],
+            }
         )
 
 
@@ -836,6 +852,56 @@ async def test_executed_steps_are_in_the_step_message_not_the_system_prompt(
     assert "python://lookup(call_id=c1)" in step.content
     assert "Tool result" in step.content
     assert "current_step=1" in step.content
+
+
+@pytest.mark.asyncio
+async def test_the_system_prompt_opens_with_what_every_run_shares(
+    mock_kernel, run_context
+):
+    """A provider's prompt cache matches a prefix, so the tool descriptions
+    and the calling instructions come before the task and its variables."""
+    StepOutput = get_step_output_type(str)
+    answer = StepOutput(instructions="answer", output="done")
+    client = ScriptedClient([answer, answer])
+    agent = make_agent(client, mock_kernel, run_context)
+
+    await agent.prompt("first task", inputs={"city": "Tartu"})
+    await agent.prompt("another task", inputs={"city": "Narva"})
+
+    first, second = (seen[0].content for seen in client.seen)
+    shared = first[: first.index("Prompt: first task")]
+    assert "[TOOL CALLING INSTRUCTIONS]" in shared
+    assert second.startswith(shared)
+    assert first.index("Prompt: first task") < first.index("- city: Tartu")
+
+
+@pytest.mark.asyncio
+async def test_the_step_trace_only_grows_from_one_step_to_the_next(
+    mock_kernel, run_context
+):
+    """What changes every step — the step counter — follows the trace, so
+    each step's message begins with the trace the step before it sent."""
+    StepOutput = get_step_output_type(str)
+    lookup = StepOutput(
+        instructions="look it up",
+        tool_calls=[ToolCall(name="python://lookup", call_id="c1")],
+    )
+    again = StepOutput(
+        instructions="look again",
+        tool_calls=[ToolCall(name="python://lookup", call_id="c2")],
+    )
+    client = ScriptedClient(
+        [lookup, again, StepOutput(instructions="answer", output="done")]
+    )
+    agent = make_agent(client, mock_kernel, run_context)
+
+    await agent.prompt("task")
+
+    second_step, third_step = (seen[-1].content for seen in client.seen[1:])
+    trace = second_step[: second_step.index("[PLANNING DATA]")].rstrip()
+    assert "python://lookup(call_id=c1)" in trace
+    assert third_step.startswith(trace)
+    assert "current_step=2" in third_step[len(trace) :]
 
 
 @pytest.mark.asyncio
@@ -1058,11 +1124,15 @@ class Document(BaseModel):
 @pythontool
 def fetch_document(doc_id: str) -> Document:
     """Fetch a document by its id."""
-    return Document(title=f"Policy {doc_id}", body="Claims are reported within 72 hours.")
+    return Document(
+        title=f"Policy {doc_id}", body="Claims are reported within 72 hours."
+    )
 
 
 @pythontool
-def summarise(document: Document, max_words: int = 100, language: Optional[str] = None) -> str:
+def summarise(
+    document: Document, max_words: int = 100, language: Optional[str] = None
+) -> str:
     """Summarise a fetched document."""
     return f"{document.title} in {max_words} words ({language})"
 
@@ -1082,12 +1152,16 @@ def real_kernel() -> FunctionKernel:
 
 
 def typed_agent(client, **kwargs) -> Agent:
-    return Agent(llm_client=client, kernel=real_kernel(), run_context=RunContext(), **kwargs)
+    return Agent(
+        llm_client=client, kernel=real_kernel(), run_context=RunContext(), **kwargs
+    )
 
 
 async def test_the_model_is_asked_for_typed_tool_calls():
     client = ScriptedLlmClient([{"instructions": "answer", "output": "done"}])
-    agent = typed_agent(client, allowed_tools=["python://fetch_document", "python://summarise"])
+    agent = typed_agent(
+        client, allowed_tools=["python://fetch_document", "python://summarise"]
+    )
 
     assert await agent.prompt("task") == "done"
 
@@ -1137,7 +1211,10 @@ async def test_typed_calls_run_with_literals_and_references():
     steps = []
     agent = typed_agent(client, on_step=steps.append)
 
-    assert await agent.prompt("summarise the wanted document", inputs={"wanted": "D-9"}) == "done"
+    assert (
+        await agent.prompt("summarise the wanted document", inputs={"wanted": "D-9"})
+        == "done"
+    )
 
     fetch, summary = steps[0]["tool_calls"][0], steps[1]["tool_calls"][0]
     assert fetch["args"] == {"doc_id": "D-9"}
@@ -1175,7 +1252,10 @@ async def test_a_tool_with_a_free_form_argument_is_called_with_a_json_string():
     call_schema = client.calls[0].response_model.model_json_schema()["$defs"][
         "python_search_call"
     ]
-    assert "args_json" in call_schema["properties"] and "args" not in call_schema["properties"]
+    assert (
+        "args_json" in call_schema["properties"]
+        and "args" not in call_schema["properties"]
+    )
     system_prompt = client.calls[0].messages[0].content
     assert "these tools take `args_json` in place of `args`" in system_prompt
     assert "written as a JSON string: python://search." in system_prompt
@@ -1189,7 +1269,11 @@ async def test_a_referenced_value_is_not_repeated_in_the_step_message():
             {
                 "instructions": "fetch it",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-9"}, "call_id": "doc"}
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-9"},
+                        "call_id": "doc",
+                    }
                 ],
             },
             {
@@ -1230,7 +1314,11 @@ async def test_several_references_are_listed_in_the_step_message():
             {
                 "instructions": "fetch",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-1"}, "call_id": "doc"}
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-1"},
+                        "call_id": "doc",
+                    }
                 ],
             },
             {
@@ -1264,7 +1352,11 @@ async def test_a_failed_call_cannot_be_referenced():
             {
                 "instructions": "fetch",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": None}, "call_id": "doc"}
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": None},
+                        "call_id": "doc",
+                    }
                 ],
             },
             {
@@ -1282,7 +1374,9 @@ async def test_a_failed_call_cannot_be_referenced():
                 "tool_calls": [
                     {
                         "name": "python://summarise",
-                        "refs": [{"arg": "document", "source": "step", "key": "summary"}],
+                        "refs": [
+                            {"arg": "document", "source": "step", "key": "summary"}
+                        ],
                     }
                 ],
             },
@@ -1307,7 +1401,11 @@ async def test_a_call_of_a_tool_that_is_not_allowed_cannot_be_referenced():
             {
                 "instructions": "search",
                 "tool_calls": [
-                    {"name": "python://search", "args_json": '{"query": "q"}', "call_id": "hits"}
+                    {
+                        "name": "python://search",
+                        "args_json": '{"query": "q"}',
+                        "call_id": "hits",
+                    }
                 ],
             },
             {
@@ -1323,11 +1421,16 @@ async def test_a_call_of_a_tool_that_is_not_allowed_cannot_be_referenced():
         ]
     )
     steps = []
-    agent = typed_agent(client, allowed_tools=["python://fetch_document"], on_step=steps.append)
+    agent = typed_agent(
+        client, allowed_tools=["python://fetch_document"], on_step=steps.append
+    )
 
     assert await agent.prompt("task") == "done"
 
-    assert steps[0]["tool_calls"][0]["output"] == "Error: tool python://search is not available."
+    assert (
+        steps[0]["tool_calls"][0]["output"]
+        == "Error: tool python://search is not available."
+    )
     assert "'hits', which ended in an error" in steps[1]["tool_calls"][0]["output"]
 
 
@@ -1337,7 +1440,11 @@ async def test_a_call_cannot_reference_a_call_of_its_own_step():
             {
                 "instructions": "fetch and summarise at once",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-9"}, "call_id": "doc"},
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-9"},
+                        "call_id": "doc",
+                    },
                     {
                         "name": "python://summarise",
                         "refs": [{"arg": "document", "source": "step", "key": "doc"}],
@@ -1368,14 +1475,26 @@ async def test_a_reused_call_id_does_not_replace_the_earlier_result():
             {
                 "instructions": "fetch",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-1"}, "call_id": "doc"}
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-1"},
+                        "call_id": "doc",
+                    }
                 ],
             },
             {
                 "instructions": "fetch two more",
                 "tool_calls": [
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-2"}, "call_id": "doc"},
-                    {"name": "python://fetch_document", "args": {"doc_id": "D-3"}, "call_id": "doc"},
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-2"},
+                        "call_id": "doc",
+                    },
+                    {
+                        "name": "python://fetch_document",
+                        "args": {"doc_id": "D-3"},
+                        "call_id": "doc",
+                    },
                 ],
             },
             {
@@ -1406,8 +1525,14 @@ async def test_a_reused_call_id_does_not_replace_the_earlier_result():
         "Policy D-3",
     ]
     message = client.calls[2].messages[-1].content
-    assert "note: the call_id `doc` was already used, so this result is `doc_2`." in message
-    assert "note: the call_id `doc` was already used, so this result is `doc_3`." in message
+    assert (
+        "note: the call_id `doc` was already used, so this result is `doc_2`."
+        in message
+    )
+    assert (
+        "note: the call_id `doc` was already used, so this result is `doc_3`."
+        in message
+    )
     assert message.count("note:") == 2
 
 
@@ -1426,7 +1551,9 @@ async def test_a_generated_call_id_avoids_one_the_model_chose():
             },
             {
                 "instructions": "fetch",
-                "tool_calls": [{"name": "python://fetch_document", "args": {"doc_id": "D-2"}}],
+                "tool_calls": [
+                    {"name": "python://fetch_document", "args": {"doc_id": "D-2"}}
+                ],
             },
             {"instructions": "answer", "output": "done"},
         ]
@@ -1462,7 +1589,10 @@ async def test_an_unresolvable_call_is_answered_with_an_error_the_model_reads():
     call = steps[0]["tool_calls"][0]
     assert call["args"] == {}
     assert call["output"].startswith("Error: `document` refers to the call_id 'doc'")
-    assert "Error: `document` refers to the call_id 'doc'" in client.calls[1].messages[-1].content
+    assert (
+        "Error: `document` refers to the call_id 'doc'"
+        in client.calls[1].messages[-1].content
+    )
 
 
 async def test_arguments_the_tool_refuses_are_answered_with_an_error():
@@ -1470,7 +1600,9 @@ async def test_arguments_the_tool_refuses_are_answered_with_an_error():
         [
             {
                 "instructions": "summarise",
-                "tool_calls": [{"name": "python://summarise", "args": {"max_words": 10}}],
+                "tool_calls": [
+                    {"name": "python://summarise", "args": {"max_words": 10}}
+                ],
             },
             {"instructions": "answer", "output": "could not"},
         ]
@@ -1490,7 +1622,10 @@ async def test_an_agent_without_tools_is_asked_for_no_tool_calls():
         agent = Agent(llm_client=client, run_context=RunContext(), **kwargs)
 
         assert await agent.prompt("task") == "done"
-        assert list(client.calls[0].response_model.model_fields) == ["instructions", "output"]
+        assert list(client.calls[0].response_model.model_fields) == [
+            "instructions",
+            "output",
+        ]
 
 
 TYPED_CALL_MODELS = [
@@ -1501,7 +1636,9 @@ TYPED_CALL_MODELS = [
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("model, key", TYPED_CALL_MODELS, ids=lambda value: value.split("/")[0])
+@pytest.mark.parametrize(
+    "model, key", TYPED_CALL_MODELS, ids=lambda value: value.split("/")[0]
+)
 async def test_a_provider_accepts_the_typed_step_schema(model, key):
     """Each provider takes the union of call models and the agent finishes the task."""
     if not os.getenv(key):
@@ -1537,7 +1674,9 @@ async def test_a_provider_accepts_the_typed_step_schema(model, key):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("model, key", TYPED_CALL_MODELS, ids=lambda value: value.split("/")[0])
+@pytest.mark.parametrize(
+    "model, key", TYPED_CALL_MODELS, ids=lambda value: value.split("/")[0]
+)
 async def test_a_provider_writes_args_json_for_a_free_form_tool(model, key):
     """Each provider takes a call model with ``args_json`` and fills it with a JSON object."""
     if not os.getenv(key):

@@ -22,6 +22,7 @@ async def test_stats_with_tokens_and_models(agents_db: AsyncSession):
             "prompt_tokens": 100,
             "completion_tokens": 50,
             "cached_prompt_tokens": 40,
+            "cache_write_prompt_tokens": 25,
         },
     )
 
@@ -74,6 +75,9 @@ async def test_stats_with_tokens_and_models(agents_db: AsyncSession):
     gpt4_today = next(d for d in daily["llm"]["gpt-4"] if d["date"] == today_str)
     assert gpt4_today["prompt_tokens"] == 100
     assert gpt4_today["completion_tokens"] == 50
+    assert gpt4_today["cached_prompt_tokens"] == 40
+    assert gpt4_today["cache_write_prompt_tokens"] == 25
+    assert daily["llm"]["gpt-4"][0]["cache_write_prompt_tokens"] == 0
 
     embedding_today = next(
         d
@@ -157,6 +161,11 @@ async def test_daily_stats_count_the_days_on_sqlite(tmp_path):
         await insert(db, Run, {"session_id": session.id, "duration_seconds": 2.5})
         await insert(
             db,
+            Run,
+            {"session_id": session.id, "duration_seconds": 0.5, "cached": True},
+        )
+        await insert(
+            db,
             ModelCallStat,
             {
                 "agent_id": agent.id,
@@ -173,8 +182,10 @@ async def test_daily_stats_count_the_days_on_sqlite(tmp_path):
     assert daily["sessions"][-1] == {"date": today, "count": 1}
     assert daily["runs"]["LiteBot"][-1] == {
         "date": today,
-        "count": 1,
-        "duration_seconds": 2.5,
+        "count": 2,
+        "cached": 1,
+        "duration_seconds": 3.0,
     }
+    assert daily["runs"]["LiteBot"][0]["cached"] == 0
     assert daily["llm"]["gpt-4"][-1]["date"] == today
     assert daily["llm"]["gpt-4"][-1]["prompt_tokens"] == 100

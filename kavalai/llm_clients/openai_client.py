@@ -1,6 +1,4 @@
 """
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -40,6 +38,10 @@ from kavalai.llm_clients.base_client import (
 from kavalai.llm_clients.streamer import Streamer
 
 
+# `prompt_cache` as the lifetime of a cached prompt.
+CACHE_TTL = {"short": "30m", "long": "12h"}
+
+
 class OpenAIClient(BaseLlmClient):
     """
     OpenAI LLM client implementation using the Responses API and Streamer.
@@ -74,20 +76,10 @@ class OpenAIClient(BaseLlmClient):
             api_key=self.api_key, base_url=self.base_url, timeout=self.timeout_seconds
         )
 
-    async def _run_chat_completions(
-        self,
-        chat_history: ChatHistory,
-        response_model: Optional[Type[BaseModel]],
-        streamer: Streamer,
-    ) -> None:
-        """
-        Background task to handle the actual OpenAI API call and stream results.
-        """
-        start_time = time.perf_counter()
-        value_streamer = streamer.get_value_streamer(
-            "response", response_model=response_model
-        )
-
+    def _call_kwargs(
+        self, chat_history: ChatHistory, response_model: Optional[Type[BaseModel]]
+    ) -> dict[str, Any]:
+        """The Responses API request for one call."""
         messages = [
             {"role": msg.role, "content": msg.content}
             for msg in ensure_user_turn(chat_history.messages)
@@ -112,6 +104,15 @@ class OpenAIClient(BaseLlmClient):
             call_kwargs["reasoning"] = {"effort": params.reasoning_effort}
         if params.max_output_tokens is not None:
             call_kwargs["max_output_tokens"] = params.max_output_tokens
+        if params.prompt_cache in CACHE_TTL:
+            # Sent in the body directly: the parameter is newer than the
+            # oldest SDK this client supports, and a model that predates it
+            # rejects it with the provider's own error.
+            call_kwargs["extra_body"] = {
+                "prompt_cache_options": {"ttl": CACHE_TTL[params.prompt_cache]}
+            }
+        if params.prompt_cache_key is not None:
+            call_kwargs["prompt_cache_key"] = params.prompt_cache_key
 
         if response_model:
             # The schema goes out as `text.format` rather than `text_format`.
@@ -119,6 +120,23 @@ class OpenAIClient(BaseLlmClient):
             # ends, so a truncated answer would fail there as a validation
             # error before the stream reports why it stopped.
             call_kwargs["text"] = {"format": type_to_text_format_param(response_model)}
+        return call_kwargs
+
+    async def _run_chat_completions(
+        self,
+        chat_history: ChatHistory,
+        response_model: Optional[Type[BaseModel]],
+        streamer: Streamer,
+    ) -> None:
+        """
+        Background task to handle the actual OpenAI API call and stream results.
+        """
+        start_time = time.perf_counter()
+        value_streamer = streamer.get_value_streamer(
+            "response", response_model=response_model
+        )
+
+        call_kwargs = self._call_kwargs(chat_history, response_model)
 
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         incomplete_reason = None
@@ -168,8 +186,10 @@ class OpenAIClient(BaseLlmClient):
 def usage_counts(usage: Any) -> dict:
     """The token counts of a Responses API ``usage``, named as a model call stat.
 
-    Cached input is billed at a fraction of fresh input, and reasoning tokens
-    are output the caller never sees — both are subsets of the two main counts.
+    Cached input is billed at a fraction of fresh input, input written to the
+    cache at a premium on the models that charge for it, and reasoning tokens
+    are output the caller never sees — all three are subsets of the two main
+    counts.
     """
     input_details = getattr(usage, "input_tokens_details", None)
     output_details = getattr(usage, "output_tokens_details", None)
@@ -177,5 +197,6 @@ def usage_counts(usage: Any) -> dict:
         "prompt_tokens": usage.input_tokens,
         "completion_tokens": usage.output_tokens,
         "cached_prompt_tokens": getattr(input_details, "cached_tokens", None),
+        "cache_write_prompt_tokens": getattr(input_details, "cache_write_tokens", None),
         "reasoning_tokens": getattr(output_details, "reasoning_tokens", None),
     }

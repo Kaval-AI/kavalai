@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -104,6 +102,7 @@ export function makeSession(overrides: Partial<SessionSummary> = {}): SessionSum
     agent_name: 'pulse_answer',
     external_id: null,
     runs_count: 1,
+    cached_runs_count: 0,
     tasks_count: 3,
     messages_count: 2,
     errors_count: 0,
@@ -128,6 +127,8 @@ export function makeRun(overrides: Partial<Run> = {}): Run {
     context: null,
     tasks_count: 3,
     duration_seconds: 4.2,
+    cached: false,
+    cache_source_run_id: null,
     created_at: CREATED,
     updated_at: CREATED,
     ...overrides,
@@ -183,6 +184,7 @@ export function makeModelCall(overrides: Partial<LLMCallStat> = {}): LLMCallStat
     completion_tokens: 189,
     total_tokens: 1050,
     cached_prompt_tokens: 0,
+    cache_write_prompt_tokens: 0,
     reasoning_tokens: 31,
     duration_seconds: 2.489,
     request_data: { messages: [{ role: 'user', content: 'Hello' }] },

@@ -448,6 +448,12 @@ matching conversations are passed from one to the other, and a filter that
 matches more than 10,000 analysed conversations is refused with a request to
 narrow the dates.
 
+The **Runs** column shows, beside the number of runs, how many of them were
+served from the answer cache (:doc:`../guides/caching`), when any were. The
+**Answer cache** group of **More filters** narrows the list to conversations
+with such a run (**Served from cache**) or without one (**Never from
+cache**), kept in the address as ``?cached=true`` or ``?cached=false``.
+
 
 The task debugger
 -----------------
@@ -475,6 +481,13 @@ fills most closely. Two agent steps that run in parallel branches can
 therefore exchange a call. The model calls of a run are drawn once its list
 of model calls has loaded, which in a conversation means once the run has
 been opened.
+
+A run whose answer came from the answer cache is marked **Served from
+cache**, and names the run that computed the answer when that run was
+recorded. No node of the workflow ran: its only step is ``cache``, whose
+inputs hold the key, the scope, the entry's creation time and expiry and the
+input of the run that stored it, and it made no model call. The page of such
+a run opens with the same statement.
 
 Feedback is shown where it belongs. A report on one answer sits in a
 **Feedback** section of that run, beneath its messages; a report on the

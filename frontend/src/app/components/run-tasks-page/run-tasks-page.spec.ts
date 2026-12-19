@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -105,6 +103,23 @@ describe('RunTasksPage', () => {
     expect(el.querySelector<HTMLAnchorElement>('.ui-back-link')!.getAttribute('href')).toBe('/conversations/s1');
     expect(query('run-started')!.textContent).toContain('Started');
     expect(query<HTMLAnchorElement>('run-model-calls-link')!.getAttribute('href')).toBe('/llm-call-stats?run_id=r1');
+  });
+
+  it('says when the run was served from the answer cache, and by which run it was computed', async () => {
+    await render();
+    expect(query('run-cached')).toBeNull();
+
+    agentService.getSessionDetails.and.returnValue(
+      of(details({ runs: [makeRun({ id: 'r1', cached: true, cache_source_run_id: 'source-run-0001' })] })),
+    );
+    await render();
+    expect(query('run-cached')!.textContent).toContain('served from the answer cache');
+    expect(query('run-cache-source')!.textContent).toBe('source-run-0001');
+
+    agentService.getSessionDetails.and.returnValue(of(details({ runs: [makeRun({ id: 'r1', cached: true })] })));
+    await render();
+    expect(query('run-cached')).not.toBeNull();
+    expect(query('run-cache-source')).toBeNull();
   });
 
   it('shows a spinner while the run loads', async () => {

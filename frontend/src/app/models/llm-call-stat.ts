@@ -1,6 +1,4 @@
 /*
-Copyright 2026 OÜ KAVAL AI (registry code 17393877)
-
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -27,7 +25,10 @@ export interface LLMCallStat {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   total_tokens: number | null;
+  /** Input read from the provider's prompt cache; part of `prompt_tokens`. */
   cached_prompt_tokens: number | null;
+  /** Input written to the provider's prompt cache; part of `prompt_tokens`. */
+  cache_write_prompt_tokens: number | null;
   reasoning_tokens: number | null;
   duration_seconds: number | null;
   request_data: any | null;
@@ -56,6 +57,7 @@ export interface LLMCallTotals {
   prompt_tokens: number;
   completion_tokens: number;
   cached_prompt_tokens: number;
+  cache_write_prompt_tokens: number;
   reasoning_tokens: number;
   total_tokens: number;
   average_seconds: number | null;

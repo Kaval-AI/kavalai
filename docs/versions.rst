@@ -114,9 +114,66 @@ Added
   are declared for type checkers, so a misspelt import from ``kavalai`` is an
   error rather than ``Any``.
 
+* **Answer cache.** A run may store its output and a later run with the
+  same input be served it without executing: ``use_cache`` and
+  ``store_cache`` on ``WorkflowEngine.run`` / ``run_stream``, both off by
+  default, with ``cache_ttl``, ``cache_scope`` (the run's ``external_id``
+  unless named, or ``GLOBAL_SCOPE``) and ``cache_key``. A served run is
+  recorded as a run of its own, marked ``cached`` on ``WorkflowState``, on
+  the ``workflow_completed`` event, in the ``/run_agent`` response and in
+  ``runs.cached``, with ``runs.cache_source_run_id`` naming the run that
+  computed the answer. Answers are kept in the agent database's new
+  ``cached_answers`` table, in a ``MemoryAnswerCache``, or in a store of the
+  host's own (``BaseAnswerCache``, ``register_answer_cache``;
+  ``kavalai.testing.check_answer_cache`` checks one). An agent server
+  accepts the arguments as request fields only when built with
+  ``cache_controls=True``; ``KAVALAI_AGENT_ANSWER_CACHE``,
+  ``KAVALAI_AGENT_CACHE_TTL_SECONDS`` and ``KAVALAI_AGENT_CACHE_CONTROLS``
+  configure the bundled one. The backoffice marks a served run **Served from
+  cache** and filters conversations by it. See :doc:`tutorials/caching` and
+  :doc:`guides/caching`.
+* **Prompt caching has one setting.** ``prompt_cache`` on
+  :class:`~kavalai.LlmClientParameters` — ``short``, ``long`` or ``none`` —
+  is set like ``reasoning_effort``: in a node's or a graph's ``llm_kwargs``,
+  or for a deployment with ``KAVALAI_LLM_PROMPT_CACHE``. The Anthropic client
+  sends it as ``cache_control`` (5 minutes or 1 hour), without which Claude
+  caches nothing; the OpenAI client sends it as the cache lifetime (30
+  minutes or 12 hours), with a ``prompt_cache_key`` the engine fills from the
+  workflow and node name. Unset, every provider behaves as before.
+  :doc:`guides/caching` describes it.
+* **Cache writes are counted.** A model call records
+  ``cache_write_prompt_tokens`` — the input written to the provider's prompt
+  cache, which Anthropic and the newer OpenAI models bill at a premium —
+  beside ``cached_prompt_tokens``, the input read from it. Both are parts of
+  ``prompt_tokens``. The count is stored in ``model_call_stats``, summed by
+  ``summarise_model_calls`` and the daily statistics, exported as
+  ``gen_ai.usage.cache_creation.input_tokens`` and shown on the Model Calls
+  page. A run's ``token_usage`` gains ``cached_prompt_tokens`` and
+  ``cache_write_prompt_tokens`` when one of its calls used a prompt cache.
+
 Changed
 ^^^^^^^
 
+* **``prompt_tokens`` of an Anthropic call is the whole input.** Anthropic
+  reports the input in three parts, and the client recorded only the part
+  that was neither read from the prompt cache nor written to it, with reads
+  and writes added together as ``cached_prompt_tokens``. The recorded
+  ``prompt_tokens`` is now the sum of the three, as it is for every other
+  provider, and ``cached_prompt_tokens`` holds the reads alone. Nothing
+  changes for a call that used no cache, which was every call unless a caller
+  had enabled caching itself.
+* **The default agent templates put the stable text first.** The system
+  prompt lists the tools and the calling instructions before the task and its
+  context variables, and the step message lists the executed steps before
+  the step counter. A provider's prompt cache reuses only an unchanged
+  prefix: the tool descriptions are now shared by every run of a node, and
+  each step's message begins with the trace of the step before it. The
+  content of both templates is unchanged; a custom ``prompt_template`` or
+  ``step_template`` is not affected.
+* **A long chat history is cut in steps.** A session with more messages than
+  ``history_limit`` loses its oldest messages a fifth of the limit at a time
+  instead of one per turn, so the history keeps its first message across
+  turns and between four fifths of the limit and all of it is sent.
 * **The backoffice front end has a new look and a sidebar.** It takes the
   design of the kavalapp console: a top bar with the user menu, a sidebar
   with a project switcher above the pages of the active project, and one
@@ -205,8 +262,13 @@ Upgrading
 ^^^^^^^^^
 
 * Run ``python -m kavalai.migrate_db agents`` (revision 0007 adds the
-  ``feedback`` and ``feedback_attachments`` tables). A browser store is
-  recreated, since ``SQLITE_SCHEMA_VERSION`` is now 7.
+  ``feedback`` and ``feedback_attachments`` tables; revision 0008 adds
+  ``model_call_stats.cache_write_prompt_tokens``, nullable and not
+  backfilled; revision 0009 adds the ``cached_answers`` table and
+  ``runs.cached`` / ``runs.cache_source_run_id``, every existing run reading
+  as not cached). A browser store is recreated, since
+  ``SQLITE_SCHEMA_VERSION`` is now 9. A file written by ``SqliteTaskLogger``
+  gains the column when it is next opened.
 * Run ``python -m kavalai.migrate_db backoffice`` (revision 0005 adds
   ``users.password_hash``; revision 0006 the ``provider_credentials``
   table; revision 0007 the analysis tables). Existing users keep signing in through Google until they are given

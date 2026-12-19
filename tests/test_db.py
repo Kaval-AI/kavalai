@@ -264,6 +264,25 @@ async def test_a_stale_browser_store_is_recreated(tmp_path, flavour):
     assert version == SQLITE_SCHEMA_VERSION
     assert {"agent_id", "session_id", "run_id"} <= columns
     assert rows == 0
+    assert _answer_cache_layout(path) == (True, {"cached", "cache_source_run_id"})
+
+
+def _answer_cache_layout(path) -> tuple[bool, set[str]]:
+    """Whether the store has the answer-cache table, and which of the cache
+    columns its ``runs`` table has: what a browser store must hold once the
+    schema version is bumped for the answer cache."""
+    connection = sqlite3.connect(path)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        run_columns = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
+    finally:
+        connection.close()
+    return "cached_answers" in tables, run_columns & {"cached", "cache_source_run_id"}
 
 
 @pytest.mark.asyncio

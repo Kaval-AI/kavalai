@@ -1,6 +1,7 @@
 import os
 import pytest
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from pydantic import BaseModel
 
@@ -9,6 +10,8 @@ from kavalai.llm_clients.anthropic_client import (
     DEFAULT_MAX_TOKENS,
     convert_messages,
     forbid_additional_properties,
+    mark_cache_points,
+    usage_counts,
 )
 from kavalai.llm_clients.base_client import (
     ChatHistory,
@@ -18,6 +21,7 @@ from kavalai.llm_clients.base_client import (
     ModelStatsReceiver,
     OutputTruncatedError,
 )
+from tests.llm_clients.cache_cases import ask_twice_with_a_long_shared_prefix
 from tests.llm_clients.truncation_cases import (
     StatsCollector,
     streamed_text_over_the_cap_raises,
@@ -365,6 +369,93 @@ async def test_anthropic_model_stats(anthropicclient):
     assert stats.response_data == "Hello"
 
 
+def test_prompt_tokens_are_the_whole_input_when_the_cache_is_used():
+    """Anthropic's ``input_tokens`` leaves out what the cache read or wrote."""
+    usage = SimpleNamespace(
+        input_tokens=40,
+        output_tokens=9,
+        cache_read_input_tokens=900,
+        cache_creation_input_tokens=60,
+    )
+
+    assert usage_counts(usage) == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 9,
+        "cached_prompt_tokens": 900,
+        "cache_write_prompt_tokens": 60,
+    }
+
+
+def test_usage_without_cache_counts_is_the_input_alone():
+    usage = SimpleNamespace(input_tokens=40, output_tokens=9)
+
+    assert usage_counts(usage) == {
+        "prompt_tokens": 40,
+        "completion_tokens": 9,
+        "cached_prompt_tokens": None,
+        "cache_write_prompt_tokens": None,
+    }
+
+
+CONVERSATION = ChatHistory(
+    messages=[
+        ChatMessage(role="system", content="You are a guide."),
+        ChatMessage(role="user", content="I am John"),
+        ChatMessage(role="assistant", content="Hello John"),
+        ChatMessage(role="user", content="What is my name?"),
+    ]
+)
+
+
+def call_kwargs_with(**parameters):
+    client = AnthropicClient(
+        model="claude-haiku-4-5",
+        llm_client_parameters=LlmClientParameters(**parameters),
+        api_key="fake",
+    )
+    return client._call_kwargs(CONVERSATION, None)
+
+
+@pytest.mark.parametrize(
+    "lifetime, cache_control",
+    [
+        ("short", {"type": "ephemeral"}),
+        ("long", {"type": "ephemeral", "ttl": "1h"}),
+    ],
+)
+def test_prompt_cache_marks_the_system_prompt_and_the_conversation_so_far(
+    lifetime, cache_control
+):
+    call_kwargs = call_kwargs_with(prompt_cache=lifetime)
+
+    assert call_kwargs["system"] == [
+        {"type": "text", "text": "You are a guide.", "cache_control": cache_control}
+    ]
+    first, so_far, new_turn = call_kwargs["messages"]
+    assert first["content"] == "I am John"
+    assert so_far["content"] == [
+        {"type": "text", "text": "Hello John", "cache_control": cache_control}
+    ]
+    # The new turn is not repeated by any later request, so it is not cached.
+    assert new_turn == {"role": "user", "content": "What is my name?"}
+
+
+@pytest.mark.parametrize("parameters", [{}, {"prompt_cache": "none"}])
+def test_without_prompt_cache_the_request_carries_no_cache_control(parameters):
+    call_kwargs = call_kwargs_with(**parameters)
+
+    assert call_kwargs["system"] == "You are a guide."
+    assert all(isinstance(m["content"], str) for m in call_kwargs["messages"])
+
+
+def test_a_request_of_one_message_has_nothing_to_cache():
+    call_kwargs = {"messages": [{"role": "user", "content": "Hello"}]}
+
+    mark_cache_points(call_kwargs, {"type": "ephemeral"})
+
+    assert call_kwargs == {"messages": [{"role": "user", "content": "Hello"}]}
+
+
 def test_convert_messages_roles_and_system_join():
     system, messages = convert_messages(
         [
@@ -487,3 +578,31 @@ async def test_anthropic_streamed_text_over_the_cap_raises():
     stats = StatsCollector()
     client = real_client(stats, max_output_tokens=40)
     await streamed_text_over_the_cap_raises(client, stats, cap=40)
+
+
+@pytest.mark.integration
+@pytest.mark.costly
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not os.getenv("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set"
+)
+@pytest.mark.parametrize("lifetime", ["short", "long"])
+async def test_anthropic_reads_a_repeated_prompt_from_the_cache(lifetime):
+    """The same long system prompt twice: written once, then read.
+
+    ``long`` sends ``ttl: 1h``, which Anthropic bills at a higher write price.
+    """
+    stats = StatsCollector()
+    client = AnthropicClient(
+        model="claude-sonnet-5",
+        llm_client_parameters=LlmClientParameters(
+            prompt_cache=lifetime, reasoning_effort="low", timeout_seconds=60.0
+        ),
+        model_stats_receiver=stats,
+    )
+    await ask_twice_with_a_long_shared_prefix(client)
+
+    first, second = stats.calls
+    assert first.cache_write_prompt_tokens > 1000
+    assert second.cached_prompt_tokens > 1000
+    assert second.prompt_tokens > second.cached_prompt_tokens
